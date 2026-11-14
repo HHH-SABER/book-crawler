@@ -22,6 +22,11 @@ from pathlib import Path
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_PROJECT_ROOT / '源码'))
 
+# 2026-11-14 实测修：本文件会构造 NovelSpider 走 inspect_page 链路，未隔离时
+# 把 example.com 的探针 URL 写进**用户真实状态根**的 爬取历史.json / 风控事件。
+# 模块级 import _沙箱 ⇒ LOCALAPPDATA 与 NC_LEDGER_PATH 钉到一次性临时目录。
+import _沙箱  # noqa: E402,F401  状态根隔离（防写用户真实数据）
+
 SAMPLES = _PROJECT_ROOT / '测试样本_本地'   # 站点脱钩: 真实快照不入库, 缺失时相关用例跳过
 
 
