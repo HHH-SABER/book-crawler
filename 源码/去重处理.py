@@ -414,7 +414,7 @@ def 清单路径() -> str:
 def 载入() -> list:
     """读去重清单; 缺失/损坏 → [] (绝不抛)。"""
     try:
-        with open(清单路径(), 'r', encoding='utf-8') as f:
+        with open(清单路径(), 'r', encoding='utf-8-sig') as f:
             数据 = json.load(f)
         记录 = 数据.get('记录') if isinstance(数据, dict) else None
         return [r for r in 记录 if isinstance(r, dict)] if isinstance(记录, list) else []
@@ -753,7 +753,7 @@ def 读配置() -> dict:
     配置 = {'启用': True, '模式': '隔离'}
     try:
         with open(os.path.join(os.path.dirname(清单路径()), 配置文件名),
-                  'r', encoding='utf-8') as f:
+                  'r', encoding='utf-8-sig') as f:
             数据 = json.load(f)
         if isinstance(数据, dict):
             if isinstance(数据.get('启用'), bool):
@@ -790,9 +790,18 @@ def _缓存失效(路径: str) -> None:
     _指纹缓存.pop(路径, None)
 
 
+_区间分段名_RE = re.compile(r'_第\d+-\d+章\.txt$', re.IGNORECASE)
+
+
+def _是区间分段文件名(名: str) -> bool:
+    """是否为区间/分段抓取产物 (如 书名_第601-900章.txt)，此类产物不应被整本自动去重隔离。"""
+    return bool(_区间分段名_RE.search(os.path.basename(str(名 or ''))))
+
+
 def _扫描带缓存(目录: str) -> list:
     """自动去重专用扫描: 排除规则与 扫描() 一致, 但:
     - 跳过仍在下载中的文件 (存在同名 .checkpoint.json, 防误移半截文件)
+    - 跳过区间分段产物 (*_第A-B章.txt, 防分段抓取被同目录整本误杀)
     - 指纹走会话级缓存 (批量并发收尾时避免反复读全网盘大文件)
     """
     条目 = []
@@ -800,6 +809,8 @@ def _扫描带缓存(目录: str) -> list:
         return 条目
     for 名 in sorted(os.listdir(目录)):
         if not 名.lower().endswith('.txt') or 名.endswith('.质检报告.txt'):
+            continue
+        if _是区间分段文件名(名):
             continue
         路径 = os.path.join(目录, 名)
         if not os.path.isfile(路径):
@@ -842,6 +853,8 @@ def 自动去重新文件(新文件路径: str) -> dict:
         新文件路径 = os.path.abspath(新文件路径)
         if not os.path.isfile(新文件路径):
             return {**结果, '跳过': '新文件不存在'}
+        if _是区间分段文件名(os.path.basename(新文件路径)):
+            return {**结果, '跳过': '区间分段文件不参与自动去重'}
         目录 = os.path.dirname(新文件路径)
         with 自动锁:
             条目 = _扫描带缓存(目录)

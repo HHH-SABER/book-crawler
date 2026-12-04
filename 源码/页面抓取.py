@@ -134,19 +134,26 @@ def 检查页面(宿主, url, polite_delay=True):
                 if response is not None:
                     宿主.last_status_code = int(
                         getattr(response, 'status_code', 0) or 0)
-                # K36: 5xx 错误页与网络异常同等对待 —— shuhaige 源站间歇 502,
+                # K36: 5xx 错误页与网络异常同等对待 —— 某站点源站间歇 502,
                 # 错误页被当目录解析 → 书名 "502 Bad Gateway" → 0 章节死书
                 # (2026-10-03 task_10 实测)。重试耗尽 response=None → 空 soup
                 # → _目录页为空=True → 死书判定"站点不可达" (不误判目录无章节)。
                 if response is not None and getattr(response, 'status_code', 200) >= 500:
-                    _log.info(f"[服务器错误] 状态 {response.status_code} "
+                    _code = int(getattr(response, 'status_code', 500) or 500)
+                    _log.info(f"[服务器错误] 状态 {_code} "
                               f"({_attempt}/{_conn_retries}), 视为瞬时故障退避重试")
                     # 记下失败原因: 5xx 属"临时故障", 不含 DNS 特征 →
                     # 判定死书时 网站失效=False, 不会误弹"补址"窗 (K36 语义保持)
-                    宿主.last_request_error = f'HTTP {response.status_code} 服务器错误'
+                    宿主.last_request_error = f'HTTP {_code} 服务器错误'
                     response = None
                     if _attempt >= _conn_retries:
                         break
+                    if _code == 503 and not getattr(宿主, '_ua锁定', False):
+                        try:
+                            if 宿主._轮换UA(切换端类=True):
+                                headers['User-Agent'] = 宿主._fixed_ua
+                        except Exception as _e_ua:
+                            _log.debug(f'裸 except 吞异常: {type(_e_ua).__name__}: {_e_ua}')
                     time.sleep(1.0)
                     continue
                 break
@@ -154,9 +161,19 @@ def 检查页面(宿主, url, polite_delay=True):
                 _log.info(f"请求失败({_attempt}/{_conn_retries}): {e}")
                 # 2026-10-04 (八项需求 #3 修复): 这里是把"域名解析失败"这一信号
                 # 带到下游的唯一机会 —— 判定死书 据此置 网站失效, GUI 才可能弹补址窗
-                宿主.last_request_error = f'{type(e).__name__}: {e}'
+                _err_text = f'{type(e).__name__}: {e}'
+                宿主.last_request_error = _err_text
                 if _attempt >= _conn_retries:
                     break
+                if not getattr(宿主, '_ua锁定', False) and (
+                        isinstance(e, ConnectionResetError)
+                        or 'ConnectionReset' in _err_text
+                        or 'RemoteDisconnected' in _err_text):
+                    try:
+                        if 宿主._轮换UA(切换端类=True):
+                            headers['User-Agent'] = 宿主._fixed_ua
+                    except Exception as _e_ua:
+                        _log.debug(f'裸 except 吞异常: {type(_e_ua).__name__}: {_e_ua}')
                 time.sleep(1.0)   # v2.4.28: 3→1s. 失败路径只求快速判定, 不拖延 (超长书提速)
         if response is None:
             _log.info("请求重试耗尽, 返回空页面(交由调用方Selenium兜底)")

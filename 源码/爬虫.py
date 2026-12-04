@@ -56,7 +56,8 @@ except Exception:
 
 # P1-1 内置 UA 池: fake-useragent 需联网拉数据, 失败/离线时降级用 (避免所有
 # 降级 run 共用同一个 UA 被集中封禁)。选择按域名 hash 稳定 + 轮换时排除当前。
-_BUILTIN_UA_POOL = [
+# 2026-12-05: 拆分为桌面/移动端两池，支持遇到 UA 拦截或 503/断连时跨端类轮换。
+_DESKTOP_UA_POOL = [
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -73,18 +74,31 @@ _BUILTIN_UA_POOL = [
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
     'Mozilla/5.0 (X11; Linux x86_64; rv:125.0) Gecko/20100101 Firefox/125.0',
     'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    # 移动端
+]
+_MOBILE_UA_POOL = [
     'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
     'Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36',
     'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
     'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/122.0.6261.62 Mobile/15E148 Safari/604.1',
     'Mozilla/5.0 (Linux; Android 13; 2201123G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
 ]
+_BUILTIN_UA_POOL = _DESKTOP_UA_POOL + _MOBILE_UA_POOL
 
 
-def _pick_builtin_ua(domain: str = '', exclude: str = '') -> str:
-    """从内置 UA 池选一个: 同域稳定 (hash), 轮换时排除当前 UA。"""
-    pool = _BUILTIN_UA_POOL
+def _是移动端UA(ua: str) -> bool:
+    """判断 UA 字符串是否属于移动端设备。"""
+    s = str(ua or '')
+    return any(k in s for k in ('Mobile', 'Android', 'iPhone'))
+
+
+def _pick_builtin_ua(domain: str = '', exclude: str = '', mobile: bool = None) -> str:
+    """从内置 UA 池选一个: 支持指定桌面/移动端池, 同域稳定 (hash), 轮换时排除当前 UA。"""
+    if mobile is True:
+        pool = _MOBILE_UA_POOL
+    elif mobile is False:
+        pool = _DESKTOP_UA_POOL
+    else:
+        pool = _BUILTIN_UA_POOL
     if exclude in pool and len(pool) > 1:
         pool = [u for u in pool if u != exclude]
     if domain:
@@ -716,8 +730,16 @@ class NovelSpider:
         self._ua锁定 = False
         if SITES_CONFIG_AVAILABLE:
             try:
-                _站ua = (get_site_pattern(base_url) or {}).get('ua') or ''
-                if _站ua:
+                _站ua = str((get_site_pattern(base_url) or {}).get('ua') or '').strip()
+                if _站ua.lower() == 'mobile':
+                    self._fixed_ua = _pick_builtin_ua(domain=base_url or '', mobile=True)
+                    self.session.headers['User-Agent'] = self._fixed_ua
+                    _log.info(f"[站点UA] 站点声明移动端 UA: {self._fixed_ua[:50]}...")
+                elif _站ua.lower() == 'desktop':
+                    self._fixed_ua = _pick_builtin_ua(domain=base_url or '', mobile=False)
+                    self.session.headers['User-Agent'] = self._fixed_ua
+                    _log.info(f"[站点UA] 站点声明桌面端 UA: {self._fixed_ua[:50]}...")
+                elif _站ua:
                     self._fixed_ua = _站ua
                     self._ua锁定 = True
                     self.session.headers['User-Agent'] = _站ua
@@ -1124,8 +1146,10 @@ class NovelSpider:
                     time.sleep(等待)
                     response = self.session.get(url, headers=headers, timeout=timeout)
                 elif 结果.机制 == 'ua_block':
-                    self._轮换UA()
-                    response = self.session.get(url, headers=headers, timeout=timeout)
+                    self._轮换UA(切换端类=True)
+                    _retry_hdrs = dict(headers) if headers else {}
+                    _retry_hdrs['User-Agent'] = self._fixed_ua
+                    response = self.session.get(url, headers=_retry_hdrs, timeout=timeout)
                 elif 结果.机制 in ('waf_js_challenge', 'js_cookie', 'dynamic_token'):
                     # 成熟反爬库引擎介入: cloudscraper 自动执行 JS 质询 /
                     # curl_cffi 模拟 TLS 指纹; 成功则替换 response, 由下方反爬层校验
@@ -1297,11 +1321,13 @@ class NovelSpider:
         except Exception as e:
             _log.info(f"[爬取历史] 记录异常: {e}")
 
-    def _轮换UA(self) -> bool:
-        """轮换会话 User-Agent (ua_block / 质检失败重试时调用)。
+    def _轮换UA(self, 切换端类: bool = False) -> bool:
+        """轮换会话 User-Agent (ua_block / 质检失败 / 503·断连重试时调用)。
 
         注意: WAF 验证码/JS挑战站点的放行 cookie 与 UA 绑定, 轮换会使
         cookie 失效, 因此仅在没有命中过验证码类反爬时才真正轮换。
+        Args:
+            切换端类: 为 True 时优先切换到对立端类 (桌面 ↔ 移动), 解决仅放行移动 UA 的站点问题。
         Returns: 是否实际轮换了 UA
         """
         if getattr(self, '_ua锁定', False):
@@ -1310,6 +1336,18 @@ class NovelSpider:
         if any(k in self._反爬统计 for k in ('waf_captcha', 'waf_js_challenge', 'js_cookie')):
             _log.info("[反爬] 站点使用验证码类反爬 (cookie绑定UA), 保持UA不变")
             return False
+        if 切换端类:
+            try:
+                目标移动端 = not _是移动端UA(getattr(self, '_fixed_ua', ''))
+                新ua = _pick_builtin_ua(exclude=getattr(self, '_fixed_ua', ''), mobile=目标移动端)
+                self._fixed_ua = 新ua
+                self.session.headers['User-Agent'] = 新ua
+                self._ua连续失败 = 0
+                端类 = '移动端' if 目标移动端 else '桌面端'
+                _log.info(f"[反爬] 已跨端轮换为{端类} User-Agent: {新ua[:60]}...")
+                return True
+            except Exception as _e_sw:
+                _log.debug(f'跨端轮换 UA 异常, 回退常规轮换: {type(_e_sw).__name__}: {_e_sw}')
         try:
             新ua = self.ua.random
             self._fixed_ua = 新ua
@@ -2251,6 +2289,16 @@ class NovelSpider:
         """清理章节标题，移除无意义字符并截断过长的标题"""
         if not title:
             return title
+
+        # 2026-11-14 (实盘样本): 平台字段/珠珠加更标记/粘连章号 统一交给
+        # 内容清洗.清洗章标题 (纯函数, 可单测)。放在 HTML 实体处理**之前**:
+        # 该函数会先去掉 "## " 前缀与括号噪声, 实体残留再按老逻辑兜底。
+        try:
+            from 内容清洗 import 清洗章标题 as _清洗章标题
+            title = _清洗章标题(title)
+        except Exception as _e:
+            _log.debug(f'裸 except 吞异常: {type(_e).__name__}: {_e} '
+                       f'(章标题清洗不可用, 走原逻辑)')
 
         # 移除HTML实体和特殊字符
         title = title.replace('&ldquo;', '"').replace('&rdquo;', '"')
@@ -3920,8 +3968,40 @@ class NovelSpider:
             'Pragma': 'no-cache',
             'TE': 'trailers'
         }
+        def _非错误页(候选: str) -> str:
+            if not 候选:
+                return ''
+            try:
+                from 死书处理 import 是错误页标题 as _是错页
+                if _是错页(候选):
+                    _log.info(f"⚠️ 检测到错误页标题「{候选}」，已丢弃避免建书")
+                    return ''
+            except Exception as _e_chk:
+                _log.debug(f'裸 except 吞异常: {type(_e_chk).__name__}: {_e_chk}')
+            return 候选
+
         try:
             response = self._get_with_js_challenge(catalog_url, headers)
+            _status = int(getattr(response, 'status_code', 200) or 200) if response is not None else 0
+            if response is None or _status >= 500:
+                if _status >= 500:
+                    self.last_status_code = _status
+                    self.last_request_error = f'HTTP {_status} 服务器错误'
+                    _log.info(f"[书名] 目录页返回 HTTP {_status}，1 秒后重试...")
+                    time.sleep(1.0)
+                    try:
+                        response = self._get_with_js_challenge(catalog_url, headers)
+                        _status = int(getattr(response, 'status_code', 200) or 200) if response is not None else 0
+                        if response is not None and _status < 500:
+                            self.last_status_code = _status
+                    except Exception as _e_retry:
+                        _log.debug(f'裸 except 吞异常: {type(_e_retry).__name__}: {_e_retry}')
+                        response = None
+                        _status = 0
+                if response is None or _status >= 500:
+                    _log.info(f"⚠️ 目录页服务器异常 (HTTP {_status or '未知'})，跳过错误页标题解析")
+                    _默认名 = _站点策略(catalog_url, '书名默认值')
+                    return _默认名 or "novel"
             
             # 使用与内容页面相同的编码处理
             # 方法A: 尝试使用requests的自动编码检测
@@ -4019,7 +4099,7 @@ class NovelSpider:
                 # 通用标题格式清理: 从常见分隔符截断 → 去除 SEO 关键词和站点后缀
                 title = re.sub(r'[_\-—|].*$', '', title)
                 title = re.sub(r'(最新章节|全文阅读|免费阅读|无弹窗|全本|txt|TXT|阅读).*$', '', title)
-                title = title.strip().rstrip('-_—| ')
+                title = _非错误页(title.strip().rstrip('-_—| '))
                 if title:
                     _log.info(f"从标题标签提取到小说名称: {title}")
                     return title
@@ -4056,7 +4136,7 @@ class NovelSpider:
                     # 清理标题中的乱码和特殊字符
                     title = re.sub(r'[\x00-\x1f\x7f-\xff]', '', title)
                     title = re.sub(r'\s+', ' ', title)
-                    title = title.strip()
+                    title = _非错误页(title.strip())
                     if title:
                         _log.info(f"从选择器 {selector} 提取到小说名称: {title}")
                         return title
@@ -4068,7 +4148,7 @@ class NovelSpider:
                 # 清理标题
                 title = re.sub(r'[\x00-\x1f\x7f-\xff]', '', title)
                 title = re.sub(r'\s+', ' ', title)
-                title = title.strip()
+                title = _非错误页(title.strip())
                 if title:
                     _log.info(f"从meta标签提取到小说名称: {title}")
                     return title
@@ -4092,7 +4172,7 @@ class NovelSpider:
                     title = re.sub(r'[\x00-\x1f\x7f-\xff]', '', t)
                     title = re.sub(r'[_\-|].*$', '', title)
                     title = re.sub(r'(最新章节|全文阅读|免费阅读|最新章节列表).*$', '', title)
-                    title = title.strip()
+                    title = _非错误页(title.strip())
                     if title:
                         _log.info(f"重试后提取到小说名称: {title}")
                         return title
@@ -4859,14 +4939,18 @@ class NovelSpider:
             # 自动去重 (2026-10-10): 下载完成后立即查重 —— 同一本书多站来源时
             # 自动保留内容更全的一份, 劣势副本移入 _已去重/ (可反悔, 绝不自动删);
             # 疑似重复仅记清单待确认, 不替用户判断。异常绝不影响本次抓取结果。
-            try:
-                import 去重处理 as _去重处理
-                _去重r = _去重处理.自动去重新文件(output_file)
-                if _去重r.get('清理') or _去重r.get('待确认'):
-                    _任务事件.发布('自动去重', 清理数=len(_去重r['清理']),
-                                   待确认数=len(_去重r['待确认']))   # U19 结构化事件
-            except Exception as _e去重:
-                _log.debug(f'裸 except 吞异常: {type(_e去重).__name__} (自动去重)')
+            # 区间分段任务或显式 --no-dedupe 跳过自动去重 (避免分段产物被同目录整本误杀)。
+            if getattr(self, '_允许自动去重', True):
+                try:
+                    import 去重处理 as _去重处理
+                    _去重r = _去重处理.自动去重新文件(output_file)
+                    if _去重r.get('清理') or _去重r.get('待确认'):
+                        _任务事件.发布('自动去重', 清理数=len(_去重r['清理']),
+                                       待确认数=len(_去重r['待确认']))   # U19 结构化事件
+                except Exception as _e去重:
+                    _log.debug(f'裸 except 吞异常: {type(_e去重).__name__} (自动去重)')
+            else:
+                _log.debug(f'[去重] 已跳过自动去重 (区间模式或 dedupe=False): {output_file}')
             _任务事件.发布('输出文件', 路径=output_file)      # U19 结构化事件
             # U19: 完成终态也走事件 (此前只有 write() 里内联的 "抓取完成" 正则会置
             # status=completed, 是删正则的最后一道障碍)
@@ -4929,7 +5013,7 @@ class NovelSpider:
             resume=True, show_progress=True, chapter_range=None, threads=None, delay=None,
             stop_event=None, unique_title=False, novel_title=None,
             incremental=False, incremental_max_age_hours=24, export_epub=False,
-            txt_indent=None):
+            txt_indent=None, dedupe=True):
         """完整抓取小说。
         resume=True 时自动检测检查点，从上次中断处继续（追加写入）。
         show_progress=True 时每章更新下载进度条。
@@ -4958,6 +5042,7 @@ class NovelSpider:
         if txt_indent is None:
             txt_indent = _读txt缩进配置()
         self._txt_indent = bool(txt_indent)
+        self._允许自动去重 = bool(dedupe) and not bool(chapter_range)
 
         # 提取小说名称 (调用方已提供时直接使用, 避免重复请求)
         title_from_caller = novel_title is not None
@@ -4986,31 +5071,39 @@ class NovelSpider:
             self._延迟因子 = 1.0
 
         # 处理输出文件名 (安全: 只使用 basename, 禁止 ../ 路径穿越)
-        if not output_file:
-            取名 = novel_title
-            if _书名已退化(取名):
-                # 2026-10-08: 书名没解析出来时**不要**拿字面量 novel/小说当文件名
-                # (用户无法辨认这是什么书, 同目录多本退化书还会混在一起)。
-                # ⚠️ 只改"文件名", **不动 novel_title 本身** —— 那个值还担着
-                # 死书处理"书名退化 ⇒ 书已删除"的判定语义, 改了会把判定弄坏。
+        _caller_output_file = output_file
+        def _是错误页书名(名) -> bool:
+            try:
+                from 死书处理 import 是错误页标题 as _是错页
+                return _是错页(名)
+            except Exception as _e_chk:
+                _log.debug(f'裸 except 吞异常: {type(_e_chk).__name__}: {_e_chk}')
+                return False
+
+        def _推导输出文件名(书名: str) -> str:
+            取名 = 书名
+            if _书名已退化(取名) or _是错误页书名(取名):
+                # 2026-10-08 / 2026-12-05: 书名没解析出来或命中错误页标题时，
+                # 不要拿字面量 novel/小说 或 502_Bad_gateway 当文件名。
+                # 只改"文件名", 不动 novel_title 本身 —— 保持死书判定语义。
                 标识 = _从URL取书标识(catalog_url)
                 if 标识:
                     取名 = f"未识别书名_{标识}"
                     _log.info(f"⚠️ 书名未识别, 输出文件名回退为: {取名}.txt")
             safe_title = re.sub(r'[<>:"/\\|?*]', '_', 取名)
-            # 去重连续下划线并去除首尾下划线, 限制文件名长度 80 字
             safe_title = re.sub(r'_+', '_', safe_title).strip('_')
             if len(safe_title) > 80:
                 safe_title = safe_title[:80]
             if not safe_title:
-                # 兜底: 全被过滤干净时也绝不留出 ".txt" 这种空名文件
                 safe_title = '未命名'
                 _log.info("⚠️ 书名与 URL 都生成不出文件名, 回退为「未命名」")
             if chapter_range:
                 sr, er = chapter_range
-                output_file = f"{safe_title}_第{sr}-{er}章.txt"
-            else:
-                output_file = f"{safe_title}.txt"
+                return f"{safe_title}_第{sr}-{er}章.txt"
+            return f"{safe_title}.txt"
+
+        if not output_file:
+            output_file = _推导输出文件名(novel_title)
         else:
             output_file = os.path.basename(output_file)
 
@@ -5095,7 +5188,7 @@ class NovelSpider:
             # 阶段一 P1 (2026-10-14): "页面可达 + 书名正常 + 0 章节" ⇒ 大概率是
             # **JS 渲染目录** —— requests/cloudscraper/curl_cffi 各引擎都"成功"
             # 拿到了页面 (故引擎升级链路不触发), 但章节链接是 JS 动态生成的。
-            # 实测根因 (EXE 2.5.23 收尾): ixdzs 目录页即此形态, 引擎只看"请求
+            # 实测根因 (EXE 2.5.23 收尾): 某站点目录页即此形态, 引擎只看"请求
             # 失败"不看"章节为 0" ⇒ 直接判死书。这里用驱动渲染重试一次。
             try:
                 _log.info("[JS渲染] 目录页可达但 0 章节, 尝试驱动渲染重试一次…")
@@ -5136,6 +5229,23 @@ class NovelSpider:
                 self.last_dead = None
                 _log.debug(f'裸 except 吞异常: {type(_de).__name__}: {_de}')
             return None
+
+        # 目录解析成功恢复时，若此前书名退化或命中错误页标题，重新提取一次修正书名与文件名
+        if not title_from_caller and not _caller_output_file \
+                and (_书名已退化(novel_title) or _是错误页书名(novel_title)):
+            try:
+                _补取名 = self.get_novel_title(catalog_url)
+                if _补取名 and not _书名已退化(_补取名) and not _是错误页书名(_补取名):
+                    novel_title = _补取名
+                    if unique_title:
+                        _udir = _resolve_output_dir(output_dir) if output_dir else _DEFAULT_OUTPUT_DIR
+                        novel_title = _resolve_unique_title(novel_title, _udir)
+                    _新名 = _推导输出文件名(novel_title)
+                    output_file = os.path.abspath(os.path.join(output_dir_abs, _新名)) if output_dir else _新名
+                    _log.info(f"[书名] 目录恢复后重取书名成功: {novel_title} → {output_file}")
+                    _任务事件.发布('标题', 标题=novel_title)
+            except Exception as _e_retitle:
+                _log.debug(f'裸 except 吞异常: {type(_e_retitle).__name__}: {_e_retitle}')
 
         # ===== 断点续传: 检测检查点 =====
         start = 0
@@ -5931,6 +6041,7 @@ class CrawlOptions:
     export_epub: bool = False               # 完成后导出 EPUB
     incremental: bool = False               # 24h 内已抓且未变化的章节跳过
     txt_indent: bool = None                 # None = 读配置默认开
+    dedupe: bool = True                     # 完成后自动查重; --no-dedupe 关闭
 
 
 _OPTION_字段 = tuple(f for f in CrawlOptions.__dataclass_fields__)
@@ -5981,6 +6092,7 @@ def run_crawl(catalog_url, opt: CrawlOptions = None, **旧参数):
     export_epub = opt.export_epub
     incremental = opt.incremental
     txt_indent = opt.txt_indent
+    dedupe = getattr(opt, 'dedupe', True)
 
     if stop_event is not None and stop_event.is_set():
         return ""
@@ -6053,8 +6165,11 @@ def run_crawl(catalog_url, opt: CrawlOptions = None, **旧参数):
     if unique_title and mode in ("full", "range"):
         try:
             raw_title = spider.get_novel_title(catalog_url)
-            unique_novel_title = _resolve_unique_title(raw_title, output_dir)
-            _log.info(f"[去重标题] {raw_title} -> {unique_novel_title}")
+            if not _书名已退化(raw_title):
+                unique_novel_title = _resolve_unique_title(raw_title, output_dir)
+                _log.info(f"[去重标题] {raw_title} -> {unique_novel_title}")
+            else:
+                _log.info("[去重标题] 预取书名退化，交由后续抓取阶段重取并去重")
         except Exception as e:
             _log.info(f"[去重标题] 标题预取失败, 降级到单源内去重: {e}")
         finally:
@@ -6131,14 +6246,15 @@ def run_crawl(catalog_url, opt: CrawlOptions = None, **旧参数):
                                chapter_range=chapter_range, threads=threads, delay=delay,
                                stop_event=stop_event, unique_title=unique_title,
                                novel_title=unique_novel_title, incremental=incremental,
-                               export_epub=export_epub, txt_indent=txt_indent)
+                               export_epub=export_epub, txt_indent=txt_indent,
+                               dedupe=dedupe)
             else:
                 result = src_spider.run(src, sort_chapters=sort_chapters, output_dir=output_dir,
                                resume=resume, show_progress=show_progress,
                                threads=threads, delay=delay, stop_event=stop_event,
                                unique_title=unique_title, novel_title=unique_novel_title,
                                incremental=incremental, export_epub=export_epub,
-                               txt_indent=txt_indent)
+                               txt_indent=txt_indent, dedupe=dedupe)
         except Exception as e:
             # M5: 源 run() 抛未捕获异常时切换下一备用源 — 旧实现 try/finally
             # 无 except, 异常直接冒出 run_crawl, 备用源永不尝试 (与
@@ -6218,7 +6334,7 @@ def run_crawl(catalog_url, opt: CrawlOptions = None, **旧参数):
 
 def run_batch(url_list, threads=None, sort_chapters=True, resume=True,
               show_progress=True, output_dir=None, delay=None, stop_event=None,
-              unique_title=False, export_epub=False, txt_indent=None):
+              unique_title=False, export_epub=False, txt_indent=None, dedupe=True):
     """批量抓取多本书 (书级并行)。
 
     方案说明:
@@ -6267,7 +6383,7 @@ def run_batch(url_list, threads=None, sort_chapters=True, resume=True,
                 output_dir=output_dir, resume=resume,
                 show_progress=show_progress, threads=None, delay=delay,
                 stop_event=stop_event, unique_title=unique_title,
-                export_epub=export_epub, txt_indent=txt_indent))
+                export_epub=export_epub, txt_indent=txt_indent, dedupe=dedupe))
             return url, '✅ 完成', time.time() - t0, None
         except Exception as e:
             return url, f'❌ 失败: {str(e)[:80]}', time.time() - t0, None
@@ -6317,7 +6433,7 @@ def _parse_batch_opts(argv, start_idx):
     """
     opts = {'threads': None, 'resume': True, 'show_progress': True,
             'output_dir': None, 'delay': None, 'export_epub': False,
-            'txt_indent': None}   # None = 速度自适应默认 / txt_indent 读配置
+            'txt_indent': None, 'dedupe': True}   # None = 速度自适应默认 / txt_indent 读配置
     i = start_idx
     while i < len(argv):
         arg = argv[i]
@@ -6336,6 +6452,8 @@ def _parse_batch_opts(argv, start_idx):
             opts['export_epub'] = True
         elif arg == "--no-txt-indent":
             opts['txt_indent'] = False
+        elif arg == "--no-dedupe":
+            opts['dedupe'] = False
         elif arg == "--output-dir":
             if i + 1 < len(argv):
                 opts['output_dir'] = argv[i + 1]
@@ -6468,7 +6586,7 @@ if __name__ == "__main__":
                           show_progress=opts['show_progress'],
                           output_dir=opts['output_dir'], delay=opts['delay'],
                           unique_title=True, export_epub=opts['export_epub'],
-                          txt_indent=opts['txt_indent'])
+                          txt_indent=opts['txt_indent'], dedupe=opts['dedupe'])
             exit(0)
 
         # 收集所有非选项参数作为 URL (支持一次抓多本)
@@ -6494,7 +6612,7 @@ if __name__ == "__main__":
                       show_progress=opts['show_progress'],
                       output_dir=opts['output_dir'], delay=opts['delay'],
                       unique_title=True, export_epub=opts['export_epub'],
-                      txt_indent=opts['txt_indent'])
+                      txt_indent=opts['txt_indent'], dedupe=opts['dedupe'])
             exit(0)
 
         catalog_url = sys.argv[1].strip()
@@ -6508,6 +6626,7 @@ if __name__ == "__main__":
         delay_arg = None
         export_epub = False   # --epub: 抓取后同时导出 EPUB
         txt_indent_arg = None   # None = 读配置; --no-txt-indent → False
+        dedupe_arg = True       # --no-dedupe → False
         i = 2
         argv = sys.argv
         while i < len(argv):
@@ -6532,6 +6651,8 @@ if __name__ == "__main__":
                 export_epub = True
             elif arg == "--no-txt-indent":
                 txt_indent_arg = False
+            elif arg == "--no-dedupe":
+                dedupe_arg = False
             elif arg == "--fast":
                 threads_arg = 4
                 delay_arg = 0.2
@@ -6601,7 +6722,8 @@ if __name__ == "__main__":
             resume=resume, show_progress=show_progress,
             chapter_range=chapter_range_arg,
             threads=threads_arg, delay=delay_arg,
-            export_epub=export_epub, txt_indent=txt_indent_arg))
+            export_epub=export_epub, txt_indent=txt_indent_arg,
+            dedupe=dedupe_arg))
     else:
         # 帮助信息
         if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
@@ -6621,6 +6743,7 @@ if __name__ == "__main__":
             _log.info("  python 爬虫.py <URL> --fast            快速模式 (4线程+0.2秒间隔)")
             _log.info("  python 爬虫.py <URL> --epub            抓取完成后同时导出 EPUB")
             _log.info("  python 爬虫.py <URL> --no-txt-indent   关闭TXT段首缩进 (默认: 缩进+段间空行)")
+            _log.info("  python 爬虫.py <URL> --no-dedupe       禁用完成后自动去重")
             _log.info("  python 爬虫.py -h / --help             显示帮助")
             exit(0)
         # 交互式菜单

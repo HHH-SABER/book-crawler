@@ -521,6 +521,19 @@ class Test自动去重(_底座):
         _, 字2 = D._读指纹带缓存(p)
         self.assertGreater(字2, 字1, '文件变化后缓存必须失效重读')
 
+    def test_读配置与清单支持UTF8_BOM(self):
+        os.makedirs(os.path.dirname(self._配置路径), exist_ok=True)
+        Path(self._配置路径).resolve().write_text(
+            '{"启用": false, "模式": "隔离"}', encoding='utf-8-sig')
+        cfg = D.读配置()
+        self.assertFalse(cfg['启用'])
+        Path(D.清单路径()).resolve().write_text(
+            '{"版本": 1, "记录": [{"键": "k1", "状态": "待确认"}]}',
+            encoding='utf-8-sig')
+        recs = D.载入()
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]['键'], 'k1')
+
 
 if __name__ == '__main__':
     unittest.main()

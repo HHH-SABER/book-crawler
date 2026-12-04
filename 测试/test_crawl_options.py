@@ -21,7 +21,7 @@ class TestCrawlOptions(unittest.TestCase):
     def test_字段与旧签名一致(self):
         期望 = ['mode', 'sort_chapters', 'output_dir', 'resume', 'show_progress',
                 'chapter_range', 'threads', 'delay', 'stop_event', 'unique_title',
-                'export_epub', 'incremental', 'txt_indent']
+                'export_epub', 'incremental', 'txt_indent', 'dedupe']
         self.assertEqual(list(C.CrawlOptions.__dataclass_fields__), 期望)
 
     def test_默认值与旧签名一致(self):
@@ -32,6 +32,7 @@ class TestCrawlOptions(unittest.TestCase):
         self.assertFalse(o.unique_title)
         self.assertFalse(o.export_epub)
         self.assertIsNone(o.txt_indent)
+        self.assertTrue(o.dedupe)
 
     def test_未知关键字报错(self):
         with self.assertRaises(TypeError) as  ctx:

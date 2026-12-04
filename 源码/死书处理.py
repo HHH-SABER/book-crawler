@@ -50,6 +50,7 @@ _log = _app_log.get('死书处理')
     'bad gateway', 'gateway time-out', 'gateway timeout',
     'service unavailable', 'temporarily unavailable',
     'internal server error', 'server error', 'web server is down',
+    'error 502', 'error 503', 'error 504', '502 bad', '503 service',
     # WAF 拦截页 (2026-10-20 用户实测: siteP2 风控页被当成书名《WAF 安全防御
     # 系统》, 0 章节 → 误走死书删除流程。本质是站点风控临时拦截, 不是书死了。
     # 短语收窄到完整 WAF 文案, 不收 '防火墙' 等可能撞真实书名的词)
@@ -187,6 +188,18 @@ def 判定死书(*, 页面为空: bool, 书名: str = '', 章节数: int = 0,
             '可询问删除': False,
             '网站失效': False,
             '状态码': _取整数(状态码),
+            '已抓章节': _取整数(已抓章节),
+            '页面为空': bool(页面为空),
+        }
+    if _取整数(状态码) >= 500:
+        # 5xx 服务器错误且书名未提取出有效内容时，不得误判为「书已删除」
+        _码 = _取整数(状态码)
+        return {
+            '类型': 类型_站点不可达,
+            '原因': f'目录页返回服务器错误 (HTTP {_码}), 站点临时不可用, 可稍后重新检测',
+            '可询问删除': False,
+            '网站失效': False,
+            '状态码': _码,
             '已抓章节': _取整数(已抓章节),
             '页面为空': bool(页面为空),
         }
