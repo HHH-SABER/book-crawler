@@ -24,6 +24,7 @@
 刷新策略: 切页时 refresh() + 可见时 2s 轮询 (同 remote_page, 数据源在磁盘,
 其他会话/远控也可能改清单)。空清单给明确空态, 不给空白页。
 """
+import asyncio
 import flet as ft
 
 try:
@@ -100,6 +101,7 @@ class DeadBookPage:
         self._筛选空态 = None     # 「筛选后为空」统一空态槽 (Phase 3 UX, 与 _空态 互斥)
         self._类型下拉 = None
         self._上次签名 = None     # 列表签名, 无变化跳过重建
+        self._异步刷新中 = False
 
     # ---------------------------------------------------------------- 查询
     @staticmethod
@@ -114,7 +116,15 @@ class DeadBookPage:
 
     def _当前类型集(self) -> list:
         """当前筛选下的类型集合 (供类型下拉的选项来源)"""
-        return sorted({(r.get('类型') or '未知') for r in self._取记录()})
+        记录 = self._缓存全量 if getattr(self, '_缓存全量', None) is not None else self._取记录()
+        return sorted({(r.get('类型') or '未知') for r in 记录})
+
+    def _按当前条件过滤(self, 全: list) -> list:
+        记录 = list(全) if self._状态筛选 == _筛选全部 \
+            else [r for r in 全 if (r.get('状态') or '待确认') == self._状态筛选]
+        if self._类型筛选 != _筛选全部:
+            记录 = [r for r in 记录 if (r.get('类型') or '未知') == self._类型筛选]
+        return 记录
 
     def _筛选后(self) -> list:
         记录 = self._取记录() if self._状态筛选 == _筛选全部 \
@@ -262,15 +272,20 @@ class DeadBookPage:
             _dbg("死书清单页", f'清除筛选失败: {type(_e).__name__}: {_e}')
 
     # ---------------------------------------------------------------- 渲染
-    def refresh(self):
-        """重建列表 (须主线程调用; 切页与可见时轮询均走此)"""
+    def _拉取快照(self) -> tuple:
+        """后台/同步路径只读一次死书清单, 返回 (全量记录, 筛选后记录)"""
+        try:
+            全 = self._取记录()
+            记录 = self._按当前条件过滤(全)
+        except Exception as _e:
+            _dbg("死书清单页", f'读取/筛选死书清单失败: {type(_e).__name__}: {_e}')
+            全, 记录 = [], []
+        return 全, 记录
+
+    def _应用快照(self, 全: list, 记录: list):
+        """比对签名并按需重建列表 (须主线程调用)"""
         if self._列表 is None:
             return
-        try:
-            记录 = self._筛选后()
-        except Exception as _e:
-            _dbg("死书清单页", f'筛选失败: {type(_e).__name__}: {_e}')
-            记录 = []
         # 签名: 内容变化才重建, 防高频轮询丢点击事件(同 task_table._sig 策略)
         签名 = tuple((r.get('键'), r.get('状态'), r.get('次数'), r.get('最近时间'))
                      for r in 记录)
@@ -279,7 +294,6 @@ class DeadBookPage:
         self._上次签名 = 签名
 
         # 摘要: 全量计数(不受当前筛选影响) + 筛选后条数
-        全 = self._取记录()
         计数 = {}
         for r in 全:
             k = r.get('状态') or '待确认'
@@ -290,7 +304,11 @@ class DeadBookPage:
             f" · 已删除 {计数.get('已删除', 0)}"
             f"　（当前筛选 {len(记录)} 条）")
         # 类型下拉随清单变化同步(数据被其他会话/远控改动时选项会变)
-        self._同步类型下拉()
+        self._缓存全量 = 全
+        try:
+            self._同步类型下拉()
+        finally:
+            self._缓存全量 = None
 
         self._加载槽.visible = False      # 批 4: 数据已读到 → 收起加载态
         self._列表.controls.clear()
@@ -316,6 +334,24 @@ class DeadBookPage:
             self.page.update()
         except Exception:
             pass  # 刻意静默: 高频路径(2s 轮询), 补日志会刷屏
+
+    def refresh(self):
+        """重建列表 (须主线程调用; 切页与单测走此)"""
+        if self._列表 is None:
+            return
+        全, 记录 = self._拉取快照()
+        self._应用快照(全, 记录)
+
+    async def refresh_async(self):
+        """异步刷新: 后台线程读盘, 仅签名变化时在主线程更新控件"""
+        if self._列表 is None or self._异步刷新中:
+            return
+        self._异步刷新中 = True
+        try:
+            全, 记录 = await asyncio.to_thread(self._拉取快照)
+            self._应用快照(全, 记录)
+        finally:
+            self._异步刷新中 = False
 
     def _行(self, r: dict) -> ft.Container:
         """单条死书记录卡片（标签/副信息/原因见 _行* 构建器）"""

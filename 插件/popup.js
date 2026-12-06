@@ -109,14 +109,40 @@ async function 初始化() {
   }
 }
 
+function 申请站点权限(domain) {
+  if (!domain || !chrome.permissions || !chrome.permissions.request) {
+    return Promise.resolve(true);
+  }
+  const origins = [
+    `http://${domain}/*`,
+    `https://${domain}/*`,
+    `http://*.${domain}/*`,
+    `https://*.${domain}/*`,
+  ];
+  return new Promise((resolve) => {
+    try {
+      chrome.permissions.request({ origins }, (granted) => {
+        try { void chrome.runtime.lastError; } catch (e) { /* 忽略 */ }
+        resolve(!!granted);
+      });
+    } catch (e) {
+      resolve(true);
+    }
+  });
+}
+
 function 绑定(id, 处理器) {
   const el = 取元素(id);
   if (!el) return;
   el.onclick = async (ev) => {
+    if (el.disabled) return;
+    el.disabled = true;
     try {
       await 处理器(ev);
     } catch (e) {
       设状态('❌ ' + String((e && e.message) || e), true);
+    } finally {
+      el.disabled = false;
     }
   };
 }
@@ -154,6 +180,8 @@ if (模式框) {
 
 绑定('push', async () => {
   if (!当前域) return 设状态('当前标签不是普通网页', true);
+  const 获权 = await 申请站点权限(当前域);
+  if (!获权) return 设状态('❌ 未授予该站点 Cookie 访问权限', true);
   设状态('推送中…');
   const r = await 发消息({ type: 'push', domain: 当前域 });
   if (r && r.ok) 设状态(`✅ 已推送 ${r.data.count} 条 Cookie（${r.data.domain}）`);
@@ -162,6 +190,8 @@ if (模式框) {
 
 绑定('add', async () => {
   if (!当前域) return 设状态('当前标签不是普通网页', true);
+  const 获权 = await 申请站点权限(当前域);
+  if (!获权) return 设状态('❌ 未授予该站点 Cookie 访问权限', true);
   设状态('加入白名单…');
   const r1 = await 发消息({ type: 'addWhitelist', domain: 当前域 });
   if (!r1 || !r1.ok) return 设状态('❌ ' + ((r1 && r1.error) || '加白名单失败'), true);

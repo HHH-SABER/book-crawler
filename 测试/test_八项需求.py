@@ -595,7 +595,8 @@ class Test静态契约(unittest.TestCase):
             'gui_components/pages/dead_book_page.py': 1,
             'gui_components/pages/history_page.py': 1,
             'gui_components/pages/remote_page.py': 1,
-            'gui_components/pages/site_manage_page.py': 3,
+            'gui_components/pages/site_manage_page.py': 2,
+            'gui_components/pages/site_manage_heal.py': 2,
         }
 
         for 相对, 至少 in 预期下限.items():

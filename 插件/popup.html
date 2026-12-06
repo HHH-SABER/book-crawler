@@ -11,6 +11,7 @@
     input, select { flex: 1; padding: 5px 8px; border: 1px solid #d3d1c7; border-radius: 6px; font: inherit; background: #fff; }
     .range-input { flex: none; width: 64px; text-align: center; }
     button { padding: 7px 10px; border: 1px solid #d3d1c7; border-radius: 6px; background: #f1efe8; font: inherit; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: default; }
     button.primary { background: #1d9e75; border-color: #1d9e75; color: #fff; }
     button.wide { width: 100%; margin-top: 2px; }
     .domain { background: #f1efe8; border-radius: 6px; padding: 6px 8px; font-size: 12px; word-break: break-all; margin-bottom: 8px; }
@@ -28,17 +29,17 @@
 
   <div class="section">抓取当前页面</div>
   <div class="row">
-    <label>模式</label>
+    <label for="mode">模式</label>
     <select id="mode">
       <option value="full">完整抓取</option>
       <option value="range">章节区间</option>
     </select>
   </div>
   <div class="row" id="rangeRow" style="display:none">
-    <label>章节</label>
-    <input class="range-input" id="start" placeholder="起" inputmode="numeric">
+    <label for="start">章节</label>
+    <input class="range-input" id="start" placeholder="起" inputmode="numeric" aria-label="起始章">
     <span style="color:#888780">—</span>
-    <input class="range-input" id="end" placeholder="止" inputmode="numeric">
+    <input class="range-input" id="end" placeholder="止" inputmode="numeric" aria-label="结束章">
   </div>
   <button class="primary wide" id="crawl">开始抓取（自动唤起程序）</button>
 
@@ -48,8 +49,8 @@
   <button class="wide" id="add" style="margin-top:6px">加入白名单并推送</button>
 
   <div class="divider"></div>
-  <div class="row"><label>端口</label><input id="port" placeholder="8760"></div>
-  <div class="row"><label>token</label><input id="token" placeholder="从程序「远控」页复制"></div>
+  <div class="row"><label for="port">端口</label><input id="port" placeholder="8760"></div>
+  <div class="row"><label for="token">token</label><input id="token" type="password" autocomplete="off" placeholder="从程序「远控」页复制"></div>
   <button class="wide" id="save">保存设置并测试连通</button>
 
   <div class="status" id="status"></div>

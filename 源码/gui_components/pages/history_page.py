@@ -7,6 +7,7 @@
 - 下部: URL 明细表 (可切换为"站点汇总"视图)
 """
 import flet as ft
+import asyncio
 import time
 
 from . import history_data
@@ -75,6 +76,7 @@ class HistoryPage:
         self._table_view = None
         self._mode_seg = None
         self._shelf_info = None
+        self._异步刷新中 = False
 
     # ------------------------------------------------------------------ UI
     def build(self) -> ft.Control:
@@ -357,17 +359,45 @@ class HistoryPage:
         start = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ts))
         return start, None
 
-    def refresh(self):
-        """重新查询并刷新 (主线程调用)"""
-        if self._table_view is None:
-            return
+    def _查询数据(self) -> dict:
+        """在工作线程/同步路径读取历史数据快照 (不触碰任何 Flet 控件)"""
         history_data.清错误()      # 批 4: 先清上一轮的错误, 免得误报
         start, end = self._time_range()
         domain = self._filter_domain
         result = self._filter_result
-
-        # 刷新域名下拉 (保留当前选择)
         domains = history_data.list_domains()
+        eff_domain = domain if (not domain or domain in domains) else None
+        stats = history_data.get_stats(域名=eff_domain, 起始时间=start, 结束时间=end)
+        try:
+            关键词 = (self._book_filter.value or '').strip()
+        except Exception:
+            关键词 = ''
+        if self._view_mode == "sites":
+            sites = history_data.list_sites_summary()
+            rows = None
+        else:
+            sites = None
+            rows = history_data.query_history(域名=eff_domain, 起始时间=start,
+                                             结束时间=end, 结果=result)
+            if 关键词:
+                rows = history_data.按书名过滤(rows, 关键词)
+            rows = history_data.补网站信息(rows)
+        return {
+            'domains': domains,
+            'eff_domain': eff_domain,
+            'stats': stats,
+            'sites': sites,
+            'rows': rows,
+            'start': start,
+            'end': end,
+            'result': result,
+        }
+
+    def _应用数据(self, 数据: dict):
+        """将查询到的历史数据快照渲染到 UI 控件 (须在主线程调用)"""
+        if self._table_view is None:
+            return
+        domains = 数据['domains']
         cur = self._domain_dd.value or "__all__"
         self._domain_dd.options = [ft.dropdown.Option("__all__", "全部站点")] + \
             [ft.dropdown.Option(d, d) for d in domains]
@@ -376,21 +406,34 @@ class HistoryPage:
             self._filter_domain = None
         self._domain_dd.value = cur
 
-        # 统计卡
-        stats = history_data.get_stats(域名=domain, 起始时间=start, 结束时间=end)
-        self._build_stat_cards(stats)
-
-        # 表格
+        self._build_stat_cards(数据['stats'])
         if self._view_mode == "sites":
-            self._build_sites_table(start, end)
+            self._build_sites_table(数据['start'], 数据['end'], sites=数据['sites'])
         else:
-            self._build_urls_table(domain, start, end, result)
-
+            self._build_urls_table(数据['eff_domain'], 数据['start'],
+                                   数据['end'], 数据['result'], rows=数据['rows'])
         if self.page is not None:
             try:
                 self.page.update()
             except Exception:
                 pass  # 刻意静默: 高频路径(refresh(), 逐行/每秒级), 补日志会刷屏
+
+    def refresh(self):
+        """重新查询并刷新 (主线程同步调用)"""
+        if self._table_view is None:
+            return
+        self._应用数据(self._查询数据())
+
+    async def refresh_async(self):
+        """异步刷新: 盘面查询放后台线程, 控件更新回到主事件循环线程"""
+        if self._table_view is None or self._异步刷新中:
+            return
+        self._异步刷新中 = True
+        try:
+            数据 = await asyncio.to_thread(self._查询数据)
+            self._应用数据(数据)
+        finally:
+            self._异步刷新中 = False
 
     def 设置档位(self, 档: str, 参数: dict = None):
         """批 4: 档位变化时重排统计卡 (gui_app 的 resize 回调会调)。
@@ -479,19 +522,20 @@ class HistoryPage:
             ))
         return ft.Row(cells, spacing=6)
 
-    def _build_urls_table(self, domain, start, end, result):
+    def _build_urls_table(self, domain, start, end, result, rows=None):
         """URL 明细表 (v2.4.28: 先按书名关键词过滤, 再补 网站名/书名 两列)"""
-        rows = history_data.query_history(域名=domain, 起始时间=start,
-                                         结束时间=end, 结果=result)
-        # v2.4.28: 书名搜索框过滤 (匹配 网站清单 中该书名对应的所有 URL)
-        try:
-            关键词 = (self._book_filter.value or '').strip()
-        except Exception:
-            关键词 = ''
-        if 关键词:
-            rows = history_data.按书名过滤(rows, 关键词)
-        # v2.4.28: 按 URL 反查 网站名/小说名 (清单未命中则回退域名/留空)
-        rows = history_data.补网站信息(rows)
+        if rows is None:
+            rows = history_data.query_history(域名=domain, 起始时间=start,
+                                             结束时间=end, 结果=result)
+            # v2.4.28: 书名搜索框过滤 (匹配 网站清单 中该书名对应的所有 URL)
+            try:
+                关键词 = (self._book_filter.value or '').strip()
+            except Exception:
+                关键词 = ''
+            if 关键词:
+                rows = history_data.按书名过滤(rows, 关键词)
+            # v2.4.28: 按 URL 反查 网站名/小说名 (清单未命中则回退域名/留空)
+            rows = history_data.补网站信息(rows)
         self._table_view.controls.clear()
         self._table_view.controls.append(self._table_header(
             ["书名", "网站", "URL", "最后抓取", "状态码", "耗时", "字节", "结果", "错误原因"],
@@ -577,9 +621,10 @@ class HistoryPage:
             return f"{n/1024:.0f}K"
         return str(n)
 
-    def _build_sites_table(self, start, end):
+    def _build_sites_table(self, start, end, sites=None):
         """站点汇总表"""
-        sites = history_data.list_sites_summary()
+        if sites is None:
+            sites = history_data.list_sites_summary()
         self._table_view.controls.clear()
         self._table_view.controls.append(self._table_header(
             ["域名", "URL数", "总请求", "新增", "更新", "未变化", "失败",

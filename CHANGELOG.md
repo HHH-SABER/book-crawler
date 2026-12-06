@@ -6,6 +6,48 @@
 
 ***
 
+## \[2.7.5] - 2026-12-07
+
+### 重构：站点管理页模块化拆分 + 浏览器插件权限最小化
+- **站点管理页拆分子组件（`源码/gui_components/pages/site_manage_page.py`）**：
+  拆出 `site_manage_helpers.py`、`site_manage_adapters.py`、`site_manage_heal.py`、`site_manage_io.py` 四个子模块，主文件从 1834 行精简至 ~870 行，并在 `源码/gui_app.py` 显式登记供 PyInstaller 收集；同步更新 `test_八项需求.py`、`test_主题重刷.py` 与新增 `test_架构与权限重构.py`。
+- **浏览器插件权限最小化（`插件/manifest.json`、`插件/popup.js`、`插件/background.js`、`插件/构建两版.py`）**：
+  移除 `<all_urls>` 与 `tabs` 权限，改为 `activeTab` + 仅限本机接口的 `host_permissions` + `optional_host_permissions`，推送/加白名单时按当前站点域名调用 `chrome.permissions.request` 动态申请，并重建 `插件/dist/` 双版产物。
+
+### 修复：5 项高优先级 UI / 页面 / 交互问题
+- **任务表运行中不再整表重建（`源码/gui_components/task_table.py`）**：
+  将 `progress_current` / `progress_total` 移出 `_refresh()` 渲染签名，新增 `_计算进度显示()` 与 `_刷新进度()` 对进度环和进度文本做单控件局部更新，避免运行中每秒整表重建导致行内按钮丢点击。
+- **站点管理页删除安全与热区放大（`源码/gui_components/pages/site_manage_page.py`、`site_manage_adapters.py`）**：
+  删除适配器改为弹窗确认后移入 `站点适配/_回收站/`（`sites_config._扫描适配器目录` 自动忽略 `_` 前缀目录，可随时恢复）；删除站点改为按域名定位与弹窗确认，避免列表重排导致序号漂移误删；操作列与适配器删除按钮尺寸放大至 `32×32`（`icon_size=16`、`padding=6`）。
+- **远控阅读页进度写入修复（`源码/远控/阅读.html`）**：
+  修复 `api(path)` 丢弃第二个参数导致 `POST /progress` 退化为 `GET` 的问题，现正确透传 `opt` 与合并请求头。
+- **远控面板 401 停轮询且不清空登录框（`源码/远控/面板.html`）**：
+  新增 `停止刷新()` 在未鉴权或 401 时清理三个轮询定时器并复位状态；`显示登录()` 在登录层已打开时直接返回，防止输入中的 token 被定时清空。
+- **回归测试（`测试/test_gui刷新性能.py`、`测试/test_高优UI修复.py`）**：
+  新增进度局部更新、站点/适配器删除确认与回收站、按域名删除、Web 远控修复等单元测试。
+
+### 修复：10 项中优先级 UI / 页面 / 交互问题
+- **主窗口异步防抖、主题记忆、全局快捷键、文案与异常限流（`源码/gui_app.py`、`源码/界面偏好.py`）**：
+  窗口尺寸防抖由 `threading.Timer` 改为 `page.run_task` + `asyncio.sleep(0.12)` 避免跨线程改控件；`界面偏好` 新增 `主题` 键记住深浅主题；新增 `Ctrl+1..6` 切页与 `Ctrl+L` 聚焦输入条快捷键；状态栏待确认死书文案由“书已删除”改为“疑似失效”；`_tick_loop()` 异常改由 `_限流记错()` 按类型每 60s 限流记录。
+- **历史页与死书清单页异步扫盘（`源码/gui_components/pages/history_page.py`、`源码/gui_components/pages/dead_book_page.py`）**：
+  新增 `refresh_async()` 将磁盘读取与汇总放到 `asyncio.to_thread` 后台执行，切页与可见轮询不再阻塞 UI 事件循环。
+- **站点管理页字号令牌与小按钮热区（`源码/gui_components/pages/site_manage_page.py`、`site_manage_heal.py`）**：
+  清理 `size=12` 硬编码改用 `SIZE_TINY`，自愈与广告词候选行内按钮统一 `32×32` 尺寸与 `icon_size=16`。
+- **远控 Web 面板与插件文档对齐（`源码/远控/面板.html`、`源码/远控/阅读.html`、`插件/README.md`）**：
+  面板任务表新增数据签名跳过无变化重绘、`visibilitychange` 后台暂停轮询、`停止/续传/忽略` 补全 `r.ok` 校验及 EPUB 链接 `encodeURIComponent(token)`；阅读页读取 `?k=` 后通过 `history.replaceState` 剥离地址栏 token 并校验 `r.ok`；`插件/README.md` 同步周期说明对齐 `background.js`（2 分钟）。
+- **回归测试（`测试/test_中优UI修复.py`）**：覆盖 M1–M10 全部修复点。
+
+### 改进：低优先级 UI / 页面 / 交互打磨
+- **桌面端图标按钮与文档同步（`源码/gui_app.py`、`源码/gui_components/task_table.py`、`源码/gui_components/detail_drawer.py`）**：
+  更新 `gui_app.py` 头部过时待办注释；任务表操作列 5 个按钮及详情抽屉文件操作按钮图标放大至 `icon_size=16`、`padding=4`。
+- **远控 Web 面板与阅读页打磨（`源码/远控/面板.html`、`源码/远控/阅读.html`）**：
+  面板补全表单 `aria-label`、增大按钮触控高度并防止“开始抓取”连点重复提交；阅读页提升 `.dim` 文字对比度、工具栏与目录改用语义 `<button>` + `aria-label`、增加目录关闭按钮及自动滚至当前章、记忆夜间模式并跟随 `prefers-color-scheme`、记忆章节内滚动位置、支持 `←/→/Esc` 键盘操作及切章竞态保护。
+- **浏览器插件弹窗防连点与构建同步（`插件/popup.html`、`插件/popup.js`、`插件/构建两版.py`）**：
+  关联 `<label for=...>`、token 框改为 `type="password"`、按钮异步期间自动禁用防连点，同步 `构建两版.py` 为“每 2 分钟”并重建 `插件/dist/`。
+- **回归测试（`测试/test_低优UI修复.py`）**：覆盖 L1–L5 打磨项。
+
+***
+
 ## \[2.7.4] - 2026-12-05
 
 ### 改进：平台污染清洗升级 + 历史 TXT 回洗工具

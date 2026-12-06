@@ -600,18 +600,20 @@ class DetailDrawer:
                     color=ft.Colors.ON_SURFACE_VARIANT, expand=True,
                     max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
             ft.IconButton(
-                icon=ft.Icons.IMPORT_CONTACTS, icon_size=14,
+                icon=ft.Icons.IMPORT_CONTACTS, icon_size=16,
+                width=32, height=32,
                 tooltip="导出 EPUB (单篇导出, 与全局导出同格式)",
                 on_click=lambda e: self._export_epub(task),
                 style=ft.ButtonStyle(
-                    padding=2, shape=ft.RoundedRectangleBorder(radius=6)),
+                    padding=4, shape=ft.RoundedRectangleBorder(radius=6)),
             ),
             ft.IconButton(
-                icon=ft.Icons.FOLDER_OPEN, icon_size=14,
+                icon=ft.Icons.FOLDER_OPEN, icon_size=16,
+                width=32, height=32,
                 tooltip="打开所在文件夹",
                 on_click=lambda e: self._open_folder(task.output_file),
                 style=ft.ButtonStyle(
-                    padding=2, shape=ft.RoundedRectangleBorder(radius=6)),
+                    padding=4, shape=ft.RoundedRectangleBorder(radius=6)),
             ),
         ], spacing=4)
 

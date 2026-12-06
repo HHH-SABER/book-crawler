@@ -103,6 +103,39 @@ class Test表格刷新契约(unittest.TestCase):
         self.assertNotIn('time.time()', 签名段,
                          '耗时进了签名就会周期性全表重建并丢点击')
 
+    def test_进度推进不重建行控件(self):
+        """运行中进度上涨只局部更新进度环和进度文本, 整行(含按钮)不销毁重建。"""
+        task = _任务('task_1', status='running')
+        task.progress_current = 1
+        task.progress_total = 10
+        mgr = _假管理器([task])
+        t = TaskTable(mgr)
+        t.build()
+        行 = list(t._list_view.controls)
+        旧签名 = t._sig
+        进度行 = t._行单元[1][0].content
+        ring, 文本 = 进度行.controls[0], 进度行.controls[1]
+        ring.update = Mock()
+        文本.update = Mock()
+
+        task.progress_current = 2
+        t.refresh_ui()
+
+        self.assertEqual(list(t._list_view.controls), 行,
+                         '表格行不得因进度推进被重建')
+        self.assertEqual(t._sig, 旧签名, '进度推进不得改变行渲染签名')
+        self.assertEqual(文本.value, '2/10')
+        self.assertAlmostEqual(ring.value, 0.2)
+        self.assertGreater(ring.update.call_count, 0)
+        self.assertGreater(文本.update.call_count, 0)
+
+    def test_进度不得再进表格签名(self):
+        """静态护栏: 防止 progress_current/progress_total 被放回 _refresh 签名。"""
+        源码 = inspect.getsource(TaskTable._refresh)
+        签名段 = 源码.split('if sig == self._sig:')[0]
+        self.assertNotIn('progress_current', 签名段)
+        self.assertNotIn('progress_total', 签名段)
+
 
 class Test详情栏刷新契约(unittest.TestCase):
 

@@ -105,6 +105,7 @@ class TaskTable:
         self._sig = None            # 行渲染签名 (无变化跳过重建)
         self._显示任务 = []          # 当前表格行对应的任务 (耗时列局部刷新用)
         self._耗时桶 = {}            # task_id -> 上次刷新耗时的 5 秒桶
+        self._进度快照 = {}          # task_id -> (progress_current, progress_total) 局部刷新用
         self._list_view = None
         # 窄档 (2026-10-04 UX 改进): ≤1200px 窗口隐藏次级列, 可反复切换
         self._窄档 = False
@@ -271,7 +272,7 @@ class TaskTable:
             tasks = [t for t in 全部
                      if getattr(t, "品类", "小说") == self.品类筛选]
         sig = tuple(
-            (t.task_id, t.status, t.progress_current, t.progress_total,
+            (t.task_id, t.status,
              # 品类进签名: 否则切筛选/品类变更时表格不重绘 (与 dead 同款坑)
              getattr(t, "品类", "小说"),
              t.title, t.url, t.selected, t.metrics.engine,
@@ -284,10 +285,9 @@ class TaskTable:
              bool(getattr(t, "dead", None)))
             for t in tasks
         )
-        # ⚠ 耗时**不得**进签名: 旧实现把 (elapsed // 5) 放进这里, 每个 running
-        # 任务每 5 秒触发一次「全部行 clear + 重建」, 行内按钮与其点击回调被
-        # 销毁重建 —— 用户恰好点在那一瞬就是「点了没反应」。耗时改由
-        # _刷新耗时() 做单控件局部更新, 既不丢点击也不整表重建。
+        # ⚠ 耗时与进度**不得**进签名: 进度在运行中每秒上涨, 进了签名会导致每个
+        # tick 整表 clear + 重建, 行内按钮与点击回调被销毁重建 ("点了没反应")。
+        # 耗时和进度统一由 _刷新耗时() / _刷新进度() 做单控件局部更新。
         if sig == self._sig:
             return False  # 无变化: 保留控件树, 且调用方无需 update
         self._sig = sig
@@ -296,6 +296,10 @@ class TaskTable:
             t.task_id: int((time.time() - t.metrics.start_time) // 5)
             for t in tasks
             if t.status == "running" and t.metrics.start_time
+        }
+        self._进度快照 = {
+            t.task_id: (t.progress_current, t.progress_total)
+            for t in tasks
         }
 
         # 同步任务计数 (设计稿: 卡片头右侧 "共 N 个任务")
@@ -347,6 +351,45 @@ class TaskTable:
         except Exception:
             pass  # 刻意静默: 每秒级高频路径, 补日志会刷屏
 
+    @staticmethod
+    def _计算进度显示(task) -> tuple:
+        """计算进度环值与进度文本 (构建与局部刷新共用)"""
+        if task.progress_total > 0:
+            ratio = min(1.0, task.progress_current / task.progress_total)
+            return ratio, f"{task.progress_current}/{task.progress_total}"
+        if task.status == "completed":
+            return 1.0, "完成"
+        return (None if task.status == "running" else 0.0), "—"
+
+    def _刷新进度(self):
+        """只更新进度变化行的进度环与文本, 不重建任何行控件。"""
+        try:
+            for task, 单元 in zip(getattr(self, '_显示任务', []),
+                                  self._行单元.get(1, [])):
+                当前 = (task.progress_current, task.progress_total)
+                if self._进度快照.get(task.task_id) == 当前:
+                    continue
+                self._进度快照[task.task_id] = 当前
+                row = getattr(单元, 'content', None)
+                if not isinstance(row, ft.Row) or len(row.controls) < 2:
+                    continue
+                ring, 文本 = row.controls[0], row.controls[1]
+                新环值, 新文案 = self._计算进度显示(task)
+                if isinstance(ring, ft.ProgressRing) and ring.value != 新环值:
+                    ring.value = 新环值
+                    try:
+                        ring.update()
+                    except Exception:
+                        pass  # 刻意静默: 未挂树或高频路径容错
+                if isinstance(文本, ft.Text) and 文本.value != 新文案:
+                    文本.value = 新文案
+                    try:
+                        文本.update()
+                    except Exception:
+                        pass  # 刻意静默: 未挂树或高频路径容错
+        except Exception:
+            pass  # 刻意静默: 每秒级高频路径, 补日志会刷屏
+
     # ------------------------------------------- 单元格构建 (P9 拆分 2026-10-24)
     # 拆分动机: _build_row 原为 216 行单函数 (P9 #2)，一屏看不完、改一列要
     # 通读全文。现按「一列一个构建器」拆开，主行只负责装配。控件树、属性、
@@ -394,17 +437,10 @@ class TaskTable:
 
     def _单元格_进度(self, task) -> ft.Container:
         """列1: 迷你进度环 + 数值"""
-        if task.progress_total > 0:
-            ratio = min(1.0, task.progress_current / task.progress_total)
-            pct_text = f"{task.progress_current}/{task.progress_total}"
-        elif task.status == "completed":
-            ratio, pct_text = 1.0, "完成"
-        else:
-            ratio, pct_text = 0.0, "—"
+        ring_val, pct_text = self._计算进度显示(task)
         ring = ft.ProgressRing(
             width=16, height=16, stroke_width=2.5,
-            value=(ratio if task.progress_total or task.status != "running"
-                   else None),
+            value=ring_val,
             color=status_color(task.status),
         )
         # Phase 3: status_color() 也是构建期取色 (ui_theme 侧未登记重刷),
@@ -476,21 +512,21 @@ class TaskTable:
         """列7: 展开 / 预览 / EPUB(死书时为忽略) / 重下 / 删除, 恒 5 个按钮"""
         expand_btn = ft.IconButton(
             icon=(ft.Icons.EXPAND_LESS if is_expanded else ft.Icons.EXPAND_MORE),
-            icon_size=14, tooltip="展开/收起详情",
+            icon_size=16, tooltip="展开/收起详情",
             on_click=lambda e, tid=task.task_id: self._toggle_expand(tid),
             width=36, height=32,
             style=ft.ButtonStyle(
-                padding=2, shape=ft.RoundedRectangleBorder(radius=6),
+                padding=4, shape=ft.RoundedRectangleBorder(radius=6),
                 bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
             ),
         )
         preview_btn = ft.IconButton(
-            icon=ft.Icons.ARTICLE_OUTLINED, icon_size=14,
+            icon=ft.Icons.ARTICLE_OUTLINED, icon_size=16,
             tooltip="预览抽屉 (任务详情/输出文件)",
             on_click=lambda e, tid=task.task_id: self._on_open_preview(tid),
             width=36, height=32,
             style=ft.ButtonStyle(
-                padding=2, shape=ft.RoundedRectangleBorder(radius=6),
+                padding=4, shape=ft.RoundedRectangleBorder(radius=6),
                 bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
             ),
         )
@@ -504,19 +540,19 @@ class TaskTable:
         _是死书 = bool(isinstance(_死, dict) and _死.get('类型'))
         if _是死书:
             epub_btn = ft.IconButton(
-                icon=ft.Icons.DO_NOT_DISTURB_ON_OUTLINED, icon_size=14,
+                icon=ft.Icons.DO_NOT_DISTURB_ON_OUTLINED, icon_size=16,
                 tooltip="忽略此书 (标记已知问题, 保留记录不再提示)",
                 on_click=lambda e, tid=task.task_id: self._on_ignore_dead(tid),
                 width=36, height=32,
                 style=ft.ButtonStyle(
-                    padding=2, shape=ft.RoundedRectangleBorder(radius=6),
+                    padding=4, shape=ft.RoundedRectangleBorder(radius=6),
                     bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
                 ),
             )
         else:
             _可导 = bool(task.output_file) and task.status != "running"
             epub_btn = ft.IconButton(
-                icon=ft.Icons.MENU_BOOK_OUTLINED, icon_size=14,
+                icon=ft.Icons.MENU_BOOK_OUTLINED, icon_size=16,
                 tooltip=("导出 EPUB (单本导出)" if _可导
                          else ("请等待抓取完成" if task.status == "running"
                                else "无输出文件, 无法导出")),
@@ -524,22 +560,22 @@ class TaskTable:
                 on_click=lambda e, tid=task.task_id: self._on_export_epub(tid),
                 width=36, height=32,
                 style=ft.ButtonStyle(
-                    padding=2, shape=ft.RoundedRectangleBorder(radius=6),
+                    padding=4, shape=ft.RoundedRectangleBorder(radius=6),
                     bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
                 ),
             )
         redl_btn = ft.IconButton(
-            icon=ft.Icons.REPLAY, icon_size=14,
+            icon=ft.Icons.REPLAY, icon_size=16,
             tooltip="重新下载 (从头重新抓取)",
             on_click=lambda e, tid=task.task_id: self._on_redownload(tid),
             width=36, height=32,
             style=ft.ButtonStyle(
-                padding=2, shape=ft.RoundedRectangleBorder(radius=6),
+                padding=4, shape=ft.RoundedRectangleBorder(radius=6),
                 bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
             ),
         )
         del_btn = ft.IconButton(
-            icon=ft.Icons.DELETE_OUTLINE, icon_size=14,
+            icon=ft.Icons.DELETE_OUTLINE, icon_size=16,
             # 死书态: 删的是"任务行 + 书架 + 网站清单"三处记录 (走死书编排);
             # 普通态: 只删任务行
             tooltip=("删除这本书的记录 (任务/书架/网站清单)" if _是死书
@@ -549,7 +585,7 @@ class TaskTable:
                                                    else self._on_delete(tid)),
             width=36, height=32,
             style=ft.ButtonStyle(
-                padding=2, shape=ft.RoundedRectangleBorder(radius=6),
+                padding=4, shape=ft.RoundedRectangleBorder(radius=6),
                 bgcolor=ft.Colors.ERROR_CONTAINER,
                 color=ft.Colors.ON_ERROR_CONTAINER,
             ),
@@ -921,6 +957,7 @@ class TaskTable:
     # 对外刷新入口 (主线程)
     def refresh(self):
         self._refresh()
+        self._刷新进度()
         if self.page is not None:
             try:
                 self.page.update()
@@ -937,6 +974,7 @@ class TaskTable:
         """
         变了 = self._refresh()
         self._刷新耗时()
+        self._刷新进度()
         if not 变了:
             return  # 空闲 tick: 零 patch (耗时若有变化已在上一步局部刷出)
         try:

@@ -234,7 +234,7 @@ class Test双版本产物(unittest.TestCase):
             载[版] = m
             self.assertIn(版.capitalize(), m['name'], f'{版} 版 name 应标注浏览器')
         for 键 in ('manifest_version', 'version', 'permissions', 'host_permissions',
-                  'background', 'action'):
+                  'optional_host_permissions', 'background', 'action'):
             self.assertEqual(载['chrome'][键], 载['edge'][键], f'{键} 必须两版一致')
 
     def test_共享文件齐全且一致(self):

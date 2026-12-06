@@ -7,11 +7,8 @@
   + 侧边栏 (220px): 图标+文字导航 + 底部状态块 + 访问 GitHub 卡
   + 主内容区 (内容库: 输入条 + 任务表格 + **底部常驻日志条** + 右侧常驻详情栏)
   + 底部状态栏 (实时任务汇总)
-  === 当前实现状态 (2026-10-06, Phase 4 落实中) ===
-  ✅ 顶栏 52px / 侧栏底部状态块 + GitHub 卡 / 底部状态栏 / 右侧抽屉
-  ⚠️ 待办: 底部常驻日志条 (现为右侧抽屉内的"实时日志"视图) —— 批 2;
-          自定义标题栏与窗口按钮、右栏常驻化、控件密度 —— 批 2/批 3
-  (旧注释直接写"可折叠日志条", 与实现不符、易误导 —— 已按现状改写)
+  === 当前实现状态 (2026-12-06) ===
+  ✅ 顶栏 52px / 侧栏底部状态块 + GitHub 卡 / 底部状态栏 / 底部常驻日志条 / 右侧常驻详情栏
 支持日间/夜间双主题切换。
 """
 import flet as ft
@@ -83,6 +80,10 @@ try:
     import gui_components.pages.history_page  # noqa: F401
     import gui_components.pages.dead_book_page  # noqa: F401  (死书清单, 阶段4)
     import gui_components.pages.site_manage_page  # noqa: F401
+    import gui_components.pages.site_manage_helpers  # noqa: F401
+    import gui_components.pages.site_manage_adapters  # noqa: F401
+    import gui_components.pages.site_manage_heal  # noqa: F401
+    import gui_components.pages.site_manage_io  # noqa: F401
 except Exception as _e:
     # 允许在未装所有爬虫依赖时 GUI 仍可启动（可预览/配置，抓取按钮点时报错）
     app_log.debug("GUI", f'裸 except 吞异常: {type(_e).__name__}: {_e}')
@@ -515,7 +516,10 @@ def main(page: ft.Page):
     _theme_toggle_btn = [None]  # 顶栏主题切换按钮引用
 
     def toggle_theme():
-        _theme_dark[0] = not _theme_dark[0]
+        _应用主题(not _theme_dark[0], 持久化=True)
+
+    def _应用主题(深色: bool, 持久化: bool = False):
+        _theme_dark[0] = bool(深色)
         page.theme_mode = ft.ThemeMode.DARK if _theme_dark[0] else ft.ThemeMode.LIGHT
         # 暖色令牌同步: rail.toggle_theme_icon 内部会调 ui_fluent.同步主题()
         # -> ui_tokens.设置主题() 触发已登记控件换色 (单一同步点, 勿在此重复)
@@ -523,6 +527,12 @@ def main(page: ft.Page):
         # 同步更新顶栏主题切换按钮
         if _theme_toggle_btn[0] and hasattr(_theme_toggle_btn[0], 'update_theme_state'):
             _theme_toggle_btn[0].update_theme_state(_theme_dark[0])
+        if 持久化:
+            try:
+                import 界面偏好 as _主题偏好
+                _主题偏好.设置('主题', 'dark' if _theme_dark[0] else 'light')
+            except Exception as _e_主题:
+                app_log.debug("GUI", f'主题偏好保存失败: {type(_e_主题).__name__}: {_e_主题}')
         app_log.info("系统", f"主题切换为: {'深色' if _theme_dark[0] else '浅色'}")
         page.update()
         # 客户端换主题是异步的: 当场那次 update 之后仍可能只重绘了局部,
@@ -615,7 +625,7 @@ def main(page: ft.Page):
         except Exception as _e:
             app_log.debug("GUI", f'档位计算失败: {type(_e).__name__}: {_e}')
 
-    _尺寸防抖 = [None]
+    _尺寸防抖代 = [0]
 
     def _尺寸落地():
         """防抖到期: 重算窄档 + 登记一次整页重绘。
@@ -628,14 +638,18 @@ def main(page: ft.Page):
         请求整页重刷(1)
 
     def _on_page_resize(e=None):
-        """窗口尺寸变化 → 120ms 防抖后重算窄档 (Phase 3)"""
+        """窗口尺寸变化 → 120ms 异步防抖后在主事件循环线程重算窄档"""
         try:
-            import threading
-            if _尺寸防抖[0] is not None:
-                _尺寸防抖[0].cancel()
-            _尺寸防抖[0] = threading.Timer(0.12, _尺寸落地)
-            _尺寸防抖[0].daemon = True
-            _尺寸防抖[0].start()
+            _尺寸防抖代[0] += 1
+            目标代 = _尺寸防抖代[0]
+
+            async def _延时落地():
+                import asyncio
+                await asyncio.sleep(0.12)
+                if _尺寸防抖代[0] == 目标代:
+                    _尺寸落地()
+
+            page.run_task(_延时落地)
         except Exception as _e:
             app_log.debug("GUI", f'窗口尺寸事件处理失败: {type(_e).__name__}: {_e}')
 
@@ -695,12 +709,12 @@ def main(page: ft.Page):
             await asyncio.sleep(0)
             if key == "history":
                 try:
-                    history_page.refresh()
+                    await history_page.refresh_async()
                 except Exception as _e:
                     app_log.debug("GUI", f'历史页刷新失败: {type(_e).__name__}: {_e}')
             elif key == "deadbook":
                 try:
-                    dead_page.refresh()
+                    await dead_page.refresh_async()
                 except Exception as _e:
                     app_log.debug("GUI", f'死书页刷新失败: {type(_e).__name__}: {_e}')
             elif key == "log":
@@ -730,6 +744,20 @@ def main(page: ft.Page):
     # 空闲时段双倍 UI 线程压力; ② 两个循环对同一任务列表各取一次快照,
     # 表格与状态栏可能显示相差一秒的状态。合并为单一节拍, 两段异常仍**各自
     # 隔离** (status 计算挂了不得拖垮表格刷新, 反之亦然)。
+    _错记时间 = {}
+
+    def _限流记错(段名: str, exc: Exception, 间隔秒: float = 60.0):
+        """_tick_loop 异常限流记录: 同类错误每分钟至多记一条, 既不刷屏也不静默失效。"""
+        try:
+            import time as _t
+            now = _t.monotonic()
+            键 = (段名, type(exc).__name__)
+            if now - _错记时间.get(键, -间隔秒) >= 间隔秒:
+                _错记时间[键] = now
+                app_log.debug("GUI", f"_tick_loop({段名}) 异常: {type(exc).__name__}: {exc}")
+        except Exception:
+            pass  # 刻意静默: 限流记错自身异常时绝不能打断主刷新循环
+
     async def _tick_loop():
         import asyncio
         last_status_label = ""
@@ -751,15 +779,15 @@ def main(page: ft.Page):
                     remote_page.refresh()        # 远控页: 手机端记录实时呈现
                 if pages_map["deadbook"].visible:
                     # 死书清单页: 数据源在磁盘(其他会话/远控也可能改),
-                    # 2s 轮询同 remote_page; 页内有签名比对, 无变化不重建
-                    dead_page.refresh()
+                    # 轮询同 remote_page; 后台线程读盘 + 页内签名比对
+                    await dead_page.refresh_async()
                 # 死书待弹队列 (死书机制 阶段3): 不限页面可见性 —— 抓取可能在
                 # 任意页面运行, 队列排空与页面无关。每 tick 至多一条。
                 _排空死书队列()
                 # 终态通知队列 (八项需求 #2): 成功/失败 SnackBar, 与音效配合
                 _排空通知()
-            except Exception:
-                pass  # 刻意静默: 高频路径(每秒级), 补日志会刷屏
+            except Exception as _e:
+                _限流记错('刷新', _e)
             # 状态栏汇总 (原 _status_loop): 纯计算 + label 未变不 update;
             # 独立 try —— 状态统计异常不得影响上面的表格/通知刷新
             try:
@@ -777,7 +805,7 @@ def main(page: ft.Page):
                     if done:
                         label += f" · 已完成 {done}"
                 elif dead:
-                    dot_color, label = 取色('status-warning'), f"书已删除 {dead} 项 · 待确认"
+                    dot_color, label = 取色('status-warning'), f"疑似失效 {dead} 项 · 待确认"
                 elif failed:
                     dot_color, label = 取色('status-error'), f"就绪 · 失败 {failed} 项"
                 elif done:
@@ -793,8 +821,8 @@ def main(page: ft.Page):
                     # 设计稿: 侧栏底部也有同源状态块 (同一 label/颜色, 不另算)
                     rail.设置状态摘要(label, dot_color)
                     rail.刷新状态摘要()
-            except Exception:
-                pass  # 刻意静默: 高频路径(每秒级), 补日志会刷屏
+            except Exception as _e:
+                _限流记错('状态栏', _e)
             await asyncio.sleep(1)
 
     page.run_task(_tick_loop)
@@ -1014,6 +1042,45 @@ def main(page: ft.Page):
     except Exception as _e_待建:
         app_log.info("系统", f'协议唤起建任务失败: {type(_e_待建).__name__}: {_e_待建}')
 
+    # ---- 全局快捷键 (Ctrl+1..6 切页, Ctrl+L 聚焦 URL 输入条) ----
+    _页键列表 = list(pages_map)
+
+    async def _on_keyboard_event(e):
+        try:
+            动作 = 解析快捷键(
+                getattr(e, 'key', ''),
+                ctrl=bool(getattr(e, 'ctrl', False)),
+                shift=bool(getattr(e, 'shift', False)),
+                alt=bool(getattr(e, 'alt', False)),
+                meta=bool(getattr(e, 'meta', False)),
+                页键列表=_页键列表,
+            )
+            if not 动作:
+                return
+            类型, 目标 = 动作
+            if 类型 == 'nav' and 目标:
+                _switch_page(目标)
+            elif 类型 == 'focus_url':
+                if not pages_map["crawl"].visible:
+                    _switch_page("crawl")
+                if getattr(input_bar, 'url_input', None) is not None:
+                    await input_bar.url_input.focus()
+        except Exception as _e_kb:
+            app_log.debug("GUI", f'快捷键处理异常: {type(_e_kb).__name__}: {_e_kb}')
+
+    try:
+        page.on_keyboard_event = _on_keyboard_event
+    except Exception as _e_kb_bind:
+        app_log.debug("GUI", f'快捷键绑定失败: {type(_e_kb_bind).__name__}: {_e_kb_bind}')
+
+    # ---- 恢复保存的主题偏好 (M3; 须在 page.add 后、启动钩子前应用) ----
+    try:
+        import 界面偏好 as _启动主题偏好
+        if _启动主题偏好.取('主题', 'light') == 'dark':
+            _应用主题(True, 持久化=False)
+    except Exception as _e_主题读:
+        app_log.debug("GUI", f'读取主题偏好失败: {type(_e_主题读).__name__}: {_e_主题读}')
+
     # ---- 截图/自检钩子 (2026-10-06, 仅环境变量触发: 正常使用完全不受影响) ----
     #   用途: "设计稿 vs 程序"逐页对照 (6 页 × 日夜); 解析见 解析启动钩子()。
     #   放在 page.add 之后: 必须先有内容再切页, 否则 Stack 可见性判定拿不到索引。
@@ -1022,7 +1089,7 @@ def main(page: ft.Page):
         if _钩子['警告']:
             app_log.info("系统", f"[测试钩子] {_钩子['警告']}")
         if _钩子['夜间']:
-            toggle_theme()
+            _应用主题(True, 持久化=False)
             app_log.info("系统", "[测试钩子] 启动主题 = 夜间")
         if _钩子['页']:
             _switch_page(_钩子['页'])
@@ -1048,6 +1115,26 @@ def main(page: ft.Page):
         page.on_disconnect = _on_disconnect
     except Exception as _exc:
         app_log.debug("GUI", f'裸 except 吞异常: {type(_exc).__name__}: {_exc}')
+
+
+def 解析快捷键(key: str, ctrl: bool = False, shift: bool = False,
+               alt: bool = False, meta: bool = False, 页键列表=None):
+    """解析全局快捷键 (纯函数, 便于单测)。
+
+    - Ctrl+1..6 (无 Shift/Alt/Meta): 切换对应导航页
+    - Ctrl+L: 切回内容库并聚焦 URL 输入框
+    """
+    if not ctrl or shift or alt or meta:
+        return None
+    k = (key or '').strip()
+    if k.lower() == 'l':
+        return ('focus_url', None)
+    if k.isdigit():
+        idx = int(k) - 1
+        页表 = list(页键列表) if 页键列表 is not None else [p[0] for p in NAV_PAGES]
+        if 0 <= idx < len(页表):
+            return ('nav', 页表[idx])
+    return None
 
 
 def 解析启动钩子(页集, 环境: dict) -> dict:

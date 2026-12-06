@@ -95,13 +95,13 @@ class Test页面挂载完整性(unittest.TestCase):
     def test_切页刷新已接线(self):
         块 = self.gui.split('def _switch_page')[1][:1800]
         self.assertIn('key == "deadbook"', 块, '切到死书页未刷新 → 显示上一页残留内容')
-        self.assertIn('dead_page.refresh()', 块)
+        self.assertIn('dead_page.refresh_async()', 块)
 
     def test_可见时轮询已接线(self):
-        块 = self.gui.split('def _tick_loop')[1][:1200]
+        块 = self.gui.split('def _tick_loop')[1][:1400]
         self.assertIn('pages_map["deadbook"].visible', 块,
                       '死书页未接可见时轮询 → 其他会话改清单本页不更新')
-        self.assertIn('dead_page.refresh()', 块)
+        self.assertIn('dead_page.refresh_async()', 块)
 
 
 class Test清单页逻辑(unittest.TestCase):

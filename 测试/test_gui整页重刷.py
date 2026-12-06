@@ -168,9 +168,11 @@ class Test接入点(unittest.TestCase):
         self.assertIn('请求整页重刷(2)', 块)
 
     def test_尺寸落地登记(self):
-        块 = _块(_GUI_APP, 'def _尺寸落地():', 'def _on_page_resize(')
+        块 = _块(_GUI_APP, 'def _尺寸落地():', 'page.on_resize = _on_page_resize')
         self.assertIn('请求整页重刷(1)', 块)
-        self.assertIn('threading.Timer(0.12, _尺寸落地)', _GUI_APP)
+        self.assertIn('asyncio.sleep(0.12)', 块)
+        self.assertIn('page.run_task', 块)
+        self.assertNotIn('threading.Timer', 块)
 
     def test_切页登记且不同步整页刷(self):
         块 = _块(_GUI_APP, 'def _switch_page(key: str):', '# ---- 底部状态栏 ----')

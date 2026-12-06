@@ -21,8 +21,9 @@
   #url { flex:1; min-width:150px; width:auto; }
   #卷界 { width:150px; }
   #起话, #止话 { width:88px; }
-  button { padding:7px 14px; border:0; border-radius:6px; background:var(--acc);
+  button { min-height:40px; padding:9px 14px; border:0; border-radius:6px; background:var(--acc);
            color:#08131c; font-weight:600; cursor:pointer; }
+  td button { min-height:36px; padding:7px 12px; }
   button.sec { background:#2a3240; color:var(--fg); }
   button.danger { background:var(--err); color:#fff; }
   button:disabled { opacity:.4; cursor:default; }
@@ -137,10 +138,10 @@
       <option value="小说">小说</option>
       <option value="漫画">漫画</option>
     </select>
-    <input type="text" id="url" placeholder="小说目录页 URL">
+    <input type="text" id="url" placeholder="小说目录页 URL" aria-label="小说目录页或漫画详情页 URL">
   </div>
   <div class="row" style="margin-top:8px" id="小说选项">
-    <select id="mode">
+    <select id="mode" aria-label="抓取模式">
       <option value="full">完整抓取</option>
       <option value="test">测试 (前3章)</option>
     </select>
@@ -153,12 +154,12 @@
       <option value="cbz">CBZ</option>
       <option value="pdf">PDF</option>
     </select>
-    <input type="text" id="卷界" placeholder="卷界 如 8,16,24">
-    <input type="number" id="起话" placeholder="起始话" min="1">
-    <input type="number" id="止话" placeholder="结束话" min="1">
+    <input type="text" id="卷界" placeholder="卷界 如 8,16,24" aria-label="漫画分卷章节界限">
+    <input type="number" id="起话" placeholder="起始话" min="1" aria-label="起始话">
+    <input type="number" id="止话" placeholder="结束话" min="1" aria-label="结束话">
   </div>
   <div class="row" style="margin-top:8px">
-    <button onclick="发任务()">开始抓取</button>
+    <button id="提交按钮" onclick="发任务()">开始抓取</button>
     <span id="msg" class="dim"></span>
   </div>
 </div>
@@ -181,6 +182,9 @@ var token = localStorage.getItem('远控token') || '';
 var 日志目标 = null;   // 当前展开日志的任务 id
 var 日志指针 = 0;
 var 日志轮次 = null;
+var 定时任务 = null, 定时日志 = null, 定时书架 = null;
+var 上次任务签名 = '';
+var 因后台暂停 = false;
 
 // ---- 动效辅助 (2026-10-14) ------------------------------------------------
 // 用 Web Animations API 而非外部库: 远控是局域网场景, 手机未必有外网,
@@ -209,6 +213,7 @@ function 同步教程链接() {
 // 改用页面内自绘登录层, 任何浏览器都可输入
 function 显示登录() {
   var box = document.getElementById('login');
+  if (box.style.display === 'flex') return;
   box.style.display = 'flex';
   var inp = document.getElementById('token输入');
   inp.value = '';
@@ -224,13 +229,14 @@ function 提交token() {
   启动刷新();
 }
 function api(path, opt) {
-  if (!token) { 显示登录(); return Promise.reject(new Error('请先输入 token')); }
+  if (!token) { 停止刷新(); 显示登录(); return Promise.reject(new Error('请先输入 token')); }
   var sep = path.includes('?') ? '&' : '?';
   opt = opt || {};
   opt.headers = Object.assign({ 'Authorization': 'Bearer ' + token }, opt.headers || {});
   return fetch(path + sep + '_=' + Date.now(), opt).then(function (r) {
     if (r.status === 401) {
       localStorage.removeItem('远控token'); token = '';
+      停止刷新();
       显示登录();
       throw new Error('token 无效, 请重新输入');
     }
@@ -257,9 +263,18 @@ function 切品类() {
 }
 
 // 所有动态内容一律 textContent, 杜绝站点内容进日志引发的 XSS
+var 提交中 = false;
 function 发任务() {
+  if (提交中) return;
   var url = document.getElementById('url').value.trim();
   if (!url) { 提示('请输入 URL'); return; }
+  var btn = document.getElementById('提交按钮');
+  提交中 = true;
+  if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
+  function 恢复() {
+    提交中 = false;
+    if (btn) { btn.disabled = false; btn.textContent = '开始抓取'; }
+  }
   var 品类 = document.getElementById('kind').value;
   var body;
   if (品类 === '漫画') {
@@ -283,13 +298,21 @@ function 发任务() {
         if (!r.ok) throw new Error(j.detail || r.status);
         提示('已创建 ' + j.task_id);
         刷新任务();
+        恢复();
     }); })
-    .catch(function (e) { 提示('失败: ' + e.message); });
+    .catch(function (e) { 提示('失败: ' + e.message); 恢复(); });
 }
 
 function 停止(id) {
   api('/api/v1/tasks/' + id + '/stop', { method: 'POST' })
-    .then(function () { 刷新任务(); })
+    .then(function (r) {
+      if (!r.ok) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          throw new Error(j.detail || ('请求失败: ' + r.status));
+        });
+      }
+      刷新任务();
+    })
     .catch(function (e) { 提示('停止失败: ' + e.message); });
 }
 
@@ -343,6 +366,9 @@ function 拉日志() {
 function 刷新任务() {
   api('/api/v1/tasks').then(function (r) { if (!r.ok) throw new Error("请求失败: " + r.status); return r.json(); })
     .then(function (j) {
+      var 签名 = JSON.stringify(j.任务);
+      if (签名 === 上次任务签名) return;
+      上次任务签名 = 签名;
       var tb = document.getElementById('tasks');
       tb.textContent = '';
       j.任务.forEach(function (t) {
@@ -378,14 +404,25 @@ function 刷新任务() {
                 body: JSON.stringify({ url: t.url, resume: true,
                                        unique_title: false,
                                        kind: t.品类 || '小说' }) })
-              .then(function () { 提示('已续传 ' + t.id); 刷新任务(); })
+              .then(function (r) {
+                if (!r.ok) {
+                  return r.json().catch(function () { return {}; }).then(function (j) {
+                    throw new Error(j.detail || ('请求失败: ' + r.status));
+                  });
+                }
+                提示('已续传 ' + t.id); 刷新任务();
+              })
               .catch(function (e) { 提示('续传失败: ' + e.message); });
           };
           var bi = document.createElement('button');
           bi.className = 'sec'; bi.textContent = '忽略';
           bi.onclick = function () {
             api('/api/v1/tasks/' + t.id, { method: 'DELETE' })
-              .then(刷新任务).catch(function (e) { 提示(e.message); });
+              .then(function (r) {
+                if (!r.ok) throw new Error('请求失败: ' + r.status);
+                刷新任务();
+              })
+              .catch(function (e) { 提示(e.message); });
           };
           td5.append(br, bi);
         }
@@ -420,7 +457,7 @@ function 刷新书架() {
         var rb = document.createElement('button'); rb.textContent = '阅读';
         rd.appendChild(rb);
         var dl = document.createElement('a');
-        dl.href = '/api/v1/books/' + b.id + '/epub?k=' + token;
+        dl.href = '/api/v1/books/' + b.id + '/epub?k=' + encodeURIComponent(token);
         dl.setAttribute('download', '');
         var btn = document.createElement('button');
         btn.textContent = 'EPUB';
@@ -435,14 +472,29 @@ function 刷新书架() {
 }
 
 var 已启动 = false;
+function 停止刷新() {
+  if (定时任务) { clearInterval(定时任务); 定时任务 = null; }
+  if (定时日志) { clearInterval(定时日志); 定时日志 = null; }
+  if (定时书架) { clearInterval(定时书架); 定时书架 = null; }
+  已启动 = false;
+  上次任务签名 = '';
+}
 function 启动刷新() {
   if (已启动) return;   // 401 后重新登录可能再次调用, 防重复计时器
   已启动 = true;
   刷新任务(); 刷新书架();
-  setInterval(刷新任务, 2000);
-  setInterval(拉日志, 1500);
-  setInterval(刷新书架, 10000);
+  定时任务 = setInterval(刷新任务, 2000);
+  定时日志 = setInterval(拉日志, 1500);
+  定时书架 = setInterval(刷新书架, 10000);
 }
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) {
+    if (已启动) { 因后台暂停 = true; 停止刷新(); }
+  } else if (因后台暂停 && token) {
+    因后台暂停 = false;
+    启动刷新();
+  }
+});
 切品类();              // 按默认品类初始化表单可见性
 同步教程链接();        // 已存 token 时让「使用教程」直接带 ?k= 可点
 if (token) { 启动刷新(); } else { 显示登录(); }

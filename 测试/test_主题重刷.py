@@ -36,6 +36,10 @@ _已迁移 = [
     'pages/history_page.py',
     'pages/remote_page.py',
     'pages/site_manage_page.py',
+    'pages/site_manage_helpers.py',
+    'pages/site_manage_adapters.py',
+    'pages/site_manage_heal.py',
+    'pages/site_manage_io.py',
 ]
 # gui_app.py 在 源码/ 下 (不在 gui_components/), 单独校验
 _已迁移外层 = ['gui_app.py']

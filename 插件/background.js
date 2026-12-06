@@ -3,7 +3,7 @@
 // 职责 (与爬虫的分工纪律见 文档/浏览器插件可行性方案.md):
 //   ① 从真实浏览器读目标域 Cookie (含 HttpOnly / JS 算出的 —— 这是爬虫拿不到的)
 //   ② POST 给本机爬虫 /api/v1/ext/cookies (爬虫写入域 COOKIE 库, 三引擎受益)
-//   ③ 每 5 分钟按爬虫侧白名单自动同步一轮 (白名单以爬虫为准)
+//   ③ 每 2 分钟按爬虫侧白名单自动同步一轮 (白名单以爬虫为准)
 // 本插件不做解析/不做存储 —— 只是"环境提供者 + 搬运工"。
 
 const 默认端口 = 8760;
@@ -124,8 +124,15 @@ async function 建抓取任务(参数) {
 }
 
 async function 推送域名(domain) {
-  const cookies = await chrome.cookies.getAll({ domain });
-  if (!cookies || cookies.length === 0) throw new Error('这个站点没有可推送的 Cookie');
+  let cookies = [];
+  try {
+    cookies = await chrome.cookies.getAll({ domain });
+  } catch (e) {
+    throw new Error('未授予该站点 Cookie 权限，请点「推送当前站 Cookie」授权');
+  }
+  if (!cookies || cookies.length === 0) {
+    throw new Error('该站点没有可推送的 Cookie，或尚未授予访问权限');
+  }
   return 调接口('/cookies', 'POST', {
     domain,
     cookies: cookies.map((c) => ({

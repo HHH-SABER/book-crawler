@@ -25,8 +25,9 @@ from pathlib import Path
 _manifest模板 = {
     'manifest_version': 3,
     'version': 版本,
-    'permissions': ['cookies', 'storage', 'tabs', 'alarms'],
-    'host_permissions': ['http://127.0.0.1/*', 'http://localhost/*', '<all_urls>'],
+    'permissions': ['cookies', 'storage', 'activeTab', 'alarms'],
+    'host_permissions': ['http://127.0.0.1/*', 'http://localhost/*'],
+    'optional_host_permissions': ['http://*/*', 'https://*/*'],
     'background': {'service_worker': 'background.js'},
     'action': {'default_popup': 'popup.html', 'default_title': '拾卷 · 凭据中继'},
 }
@@ -57,14 +58,14 @@ _说明模板 = """# 拾卷 · 凭据中继（{浏览器} {版本} 版）
 ## 使用
 
 - 单个站点：打开目标小说站（确认能看到正文）→ 插件图标 → 「加入白名单并推送」
-- 自动同步：白名单内的域每 5 分钟自动重新推送（浏览器 Cookie 变了会自动跟上）
+- 自动同步：白名单内的域每 2 分钟自动重新推送（浏览器 Cookie 变了会自动跟上）
 
 ## 边界
 
 - Cookie 只接受白名单内的域（白名单在爬虫侧 `数据/插件白名单.json`）
 - 仅本机 127.0.0.1 可推送，手机/局域网不能
 - 插件不解析、不存书、不改爬虫状态——只搬 Cookie
-- 需要读取任意站点 Cookie 的 `<all_urls>` 权限（开发者模式自用插件，可审查本目录全部源码）
+- 按需授权：采用 `activeTab` 与 `optional_host_permissions`，仅在点击推送/加入白名单时按当前站点域名申请 Cookie 访问权限（开发者模式自用插件，可审查本目录全部源码）
 
 > 仅供个人学习与研究使用，请遵守相关法律法规及目标站点服务条款。
 """
