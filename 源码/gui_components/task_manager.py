@@ -1375,7 +1375,8 @@ class TaskManager:
                 'msg': f"[错误] {e}"
             })
         if app_log is not None:
-            app_log.error_exc(f"任务{task.task_id}", f"任务异常: {e}", e)
+            app_log.error_exc(f"任务{task.task_id}", f"任务异常: {e}", e,
+                              key=getattr(task, 'url', ''))
 
     def _线程输出注销(self, 重定向器: "TaskLogRedirector",
                      task: TaskInfo) -> None:

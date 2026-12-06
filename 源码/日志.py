@@ -22,6 +22,26 @@ _LEVEL_ORDER = {DEBUG: 10, INFO: 20, WARN: 30, ERROR: 40}
 _MAX_FILE_SIZE = 5 * 1024 * 1024   # 单文件 5MB 轮转
 _RETENTION_DAYS = 30               # 日志保留天数
 _DEFAULT_LEVEL = DEBUG             # 默认记录全部级别 (含调试详情)
+_STACK_SUPPRESS_WINDOW = 300.0     # 同站点/同源同类异常栈抑制窗口(秒)
+_STACK_CACHE_MAX = 256             # 抑制表上限(防无界增长)
+
+
+def 提取日志键(url_or_key: str) -> str:
+    """从 URL 或标识提取规范抑制键（URL 提取去 www. 的小写域名）。"""
+    raw = str(url_or_key or '').strip()
+    if not raw:
+        return ''
+    if raw.lower().startswith(('http://', 'https://')):
+        try:
+            from urllib.parse import urlparse
+            host = (urlparse(raw).hostname or '').lower()
+            if host.startswith('www.'):
+                host = host[4:]
+            if host:
+                return host
+        except Exception:
+            pass  # 刻意静默: 畸形 URL 回退原字符串，日志辅助不得抛异常
+    return raw
 
 # console 镜像: 开启后每条日志同时原样打到 stdout (不加级别/来源前缀,
 # 兼容 GUI TaskLogRedirector 对原始消息行的捕获与指标解析); 默认仅 INFO+,
@@ -70,6 +90,7 @@ class AppLogger:
         self._file_path = None
         self._cur_date = None
         self._level = _DEFAULT_LEVEL
+        self._stack_seen = {}
         self._ready = True
         self._cleanup_old_logs()
 
@@ -178,15 +199,99 @@ class AppLogger:
     def error(self, source: str, message: str):
         self._write(ERROR, source, message)
 
-    def error_exc(self, source: str, message: str, exc: Exception = None):
-        """错误 + 完整堆栈 (优先使用传入的异常, 否则取当前调用栈)"""
-        self._write(ERROR, source, message)
+    @staticmethod
+    def _格式化异常栈(exc: Exception = None):
+        """提取 (异常类名, 末帧签名, 完整堆栈文本)。"""
         if exc is not None:
-            stack = ''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+            exc_type = type(exc).__name__
+            stack_text = ''.join(traceback.format_exception(
+                type(exc), exc, exc.__traceback__))
         else:
-            stack = traceback.format_exc()
-        for line in stack.rstrip().split('\n'):
-            self._write(ERROR, source, line)
+            exc_info = sys.exc_info()
+            exc_type = exc_info[0].__name__ if exc_info[0] is not None else 'Exception'
+            stack_text = traceback.format_exc()
+        lines = [ln for ln in stack_text.rstrip().splitlines() if ln.strip()]
+        frame_sig = ''
+        for ln in reversed(lines):
+            if ln.lstrip().startswith('File "'):
+                frame_sig = ln.strip()
+                break
+        if not frame_sig and lines:
+            frame_sig = lines[-1].strip()
+        return exc_type, frame_sig, stack_text
+
+    def _写降噪异常栈(self, source: str, exc: Exception = None, key: str = '',
+                    stack_level: str = DEBUG, window: float = None) -> bool:
+        """异常栈按 (source, 站点键, 异常类, 栈帧) 在窗口内降噪抑制（在锁外写日志）。"""
+        exc_type, frame_sig, stack_text = self._格式化异常栈(exc)
+        stripped = stack_text.strip()
+        if not stripped or stripped == 'NoneType: None':
+            return False
+        norm_key = 提取日志键(key) or source
+        sig = (source, norm_key, exc_type, frame_sig)
+        win = (_STACK_SUPPRESS_WINDOW if window is None
+               else max(0.0, float(window)))
+        now = time.monotonic()
+
+        emit_notice = False
+        emit_stack = False
+        prev_suppressed = 0
+        with self._lock:
+            seen = getattr(self, '_stack_seen', None)
+            if seen is None:
+                seen = {}
+                self._stack_seen = seen
+            rec = seen.get(sig)
+            if rec is not None and win > 0 and (now - rec['ts']) < win:
+                rec['suppressed'] += 1
+                if not rec['notified']:
+                    rec['notified'] = True
+                    emit_notice = True
+            else:
+                prev_suppressed = rec['suppressed'] if rec else 0
+                seen[sig] = {'ts': now, 'suppressed': 0, 'notified': False}
+                if len(seen) > _STACK_CACHE_MAX:
+                    oldest_sig = min(seen.items(), key=lambda kv: kv[1]['ts'])[0]
+                    seen.pop(oldest_sig, None)
+                emit_stack = True
+
+        if emit_notice:
+            self._write(
+                DEBUG, source,
+                f"[日志降噪] 重复异常栈已抑制 ({exc_type}, key={norm_key}, "
+                f"{int(win)}s 内不再重复展开)")
+            return False
+        if emit_stack:
+            if prev_suppressed > 0:
+                self._write(
+                    DEBUG, source,
+                    f"[日志降噪] 同类异常栈此前已抑制 {prev_suppressed} 次 "
+                    f"({exc_type}, key={norm_key})")
+            for line in stack_text.rstrip().split('\n'):
+                self._write(stack_level, source, line)
+            return True
+        return False
+
+    def exc_debug(self, source: str, message: str, exc: Exception = None,
+                  key: str = '', summary_level: str = WARN,
+                  window: float = None) -> bool:
+        """单行摘要按指定级别输出，异常堆栈降为 DEBUG 并同键窗口抑制。"""
+        self._write(summary_level, source, message)
+        return self._写降噪异常栈(source, exc=exc, key=key,
+                                  stack_level=DEBUG, window=window)
+
+    def error_exc(self, source: str, message: str, exc: Exception = None,
+                  key: str = '', window: float = None) -> bool:
+        """错误摘要(ERROR) + 降噪异常栈(DEBUG + 同键窗口抑制)"""
+        self._write(ERROR, source, message)
+        return self._写降噪异常栈(source, exc=exc, key=key,
+                                  stack_level=DEBUG, window=window)
+
+    def reset_stack_suppressor(self) -> None:
+        """清空异常栈抑制记录（供测试或长会话重置）"""
+        with self._lock:
+            if hasattr(self, '_stack_seen'):
+                self._stack_seen.clear()
 
     def set_level(self, level: str):
         """运行时调整日志级别 (如切换为 ERROR 仅记录错误)"""
@@ -225,8 +330,16 @@ def debug(source: str, message: str): AppLogger().debug(source, message)
 def info(source: str, message: str): AppLogger().info(source, message)
 def warn(source: str, message: str): AppLogger().warn(source, message)
 def error(source: str, message: str): AppLogger().error(source, message)
-def error_exc(source: str, message: str, exc: Exception = None):
-    AppLogger().error_exc(source, message, exc)
+def error_exc(source: str, message: str, exc: Exception = None,
+              key: str = '', window: float = None) -> bool:
+    return AppLogger().error_exc(source, message, exc, key=key, window=window)
+def exc_debug(source: str, message: str, exc: Exception = None,
+              key: str = '', summary_level: str = WARN,
+              window: float = None) -> bool:
+    return AppLogger().exc_debug(source, message, exc, key=key,
+                                 summary_level=summary_level, window=window)
+def reset_stack_suppressor() -> None:
+    AppLogger().reset_stack_suppressor()
 # 标准 logging 风格的别名 (2026-10-12 补, 见 BoundLogger 里的说明)
 def warning(source: str, message: str): AppLogger().warn(source, message)
 def critical(source: str, message: str): AppLogger().error(source, message)
@@ -281,8 +394,15 @@ class BoundLogger:
     def info(self, message: str):   AppLogger().info(self._source, message)
     def warn(self, message: str):   AppLogger().warn(self._source, message)
     def error(self, message: str):  AppLogger().error(self._source, message)
-    def error_exc(self, message: str, exc: Exception = None):
-        AppLogger().error_exc(self._source, message, exc)
+    def error_exc(self, message: str, exc: Exception = None,
+                  key: str = '', window: float = None) -> bool:
+        return AppLogger().error_exc(self._source, message, exc,
+                                     key=key, window=window)
+    def exc_debug(self, message: str, exc: Exception = None,
+                  key: str = '', summary_level: str = WARN,
+                  window: float = None) -> bool:
+        return AppLogger().exc_debug(self._source, message, exc, key=key,
+                                     summary_level=summary_level, window=window)
 
     # `warning`/`critical` 是标准 logging 的方法名 (2026-10-12 补):
     # 本项目自己的名字是 `warn`, 但写 `_log.warning(...)` 是绝大多数人的肌肉记忆 ——

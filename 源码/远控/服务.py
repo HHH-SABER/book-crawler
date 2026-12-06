@@ -491,7 +491,18 @@ def _确保epub(item: dict) -> str:
     epub = os.path.splitext(txt)[0] + ".epub"
     if (not os.path.isfile(epub)
             or os.path.getmtime(epub) < os.path.getmtime(txt)):
-        if not epub_exporter.txt_to_epub(txt, title=item["标题"]):
+        src_url = ""
+        try:
+            from 书架 import 列出 as _书架列出
+            base_name = os.path.basename(txt)
+            for b in _书架列出(品类="小说"):
+                out = (b.get("输出文件") or "").strip()
+                if out and os.path.basename(out) == base_name:
+                    src_url = (b.get("目录URL") or "").strip()
+                    break
+        except Exception as _e:
+            _dbg("远控服务", f'反查EPUB来源URL失败(忽略): {type(_e).__name__}: {_e}')
+        if not epub_exporter.txt_to_epub(txt, title=item["标题"], source_url=src_url):
             raise HTTPException(status_code=500, detail="EPUB 生成失败，旧文件已保留")
     if not os.path.isfile(epub):
         raise HTTPException(status_code=500, detail="EPUB 生成失败")

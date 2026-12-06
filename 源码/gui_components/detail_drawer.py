@@ -721,7 +721,8 @@ class DetailDrawer:
         """单篇 EPUB 导出 (2026-09-29): 对已完成书籍手动触发, 主线程执行"""
         try:
             from epub_exporter import 导出单篇
-            epub_path = 导出单篇(task.output_file, title=task.title)
+            epub_path = 导出单篇(task.output_file, title=task.title,
+                             source_url=getattr(task, 'url', ''))
             self._toast(f'✅ EPUB 已导出: {os.path.basename(epub_path)}')
             _dbg("详情面板", f'[单篇EPUB] {task.title}: {epub_path}')
         except Exception as _e:

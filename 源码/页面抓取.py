@@ -104,9 +104,8 @@ def 检查页面(宿主, url, polite_delay=True):
             else:
                 _log.info("[WAF驱动] 未能获取到HTML内容")
         except Exception as e:
-            _log.info(f"[WAF驱动] Selenium抓取失败: {e}")
-            import traceback
-            traceback.print_exc()
+            _log.exc_debug(f"[WAF驱动] Selenium抓取失败: {e}", e,
+                           key=url, summary_level='INFO')
 
     # 对于siteU、siteV网站，直接使用Selenium
     # (siteW也使用JS cookie校验反爬ge_js_validator，但经测试用requests提取cookie重试即可绕过，
@@ -158,7 +157,8 @@ def 检查页面(宿主, url, polite_delay=True):
                     continue
                 break
             except Exception as e:
-                _log.info(f"请求失败({_attempt}/{_conn_retries}): {e}")
+                _log.exc_debug(f"请求失败({_attempt}/{_conn_retries}): {e}", e,
+                               key=url, summary_level='INFO')
                 # 2026-10-04 (八项需求 #3 修复): 这里是把"域名解析失败"这一信号
                 # 带到下游的唯一机会 —— 判定死书 据此置 网站失效, GUI 才可能弹补址窗
                 _err_text = f'{type(e).__name__}: {e}'

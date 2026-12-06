@@ -862,7 +862,8 @@ class TaskTable:
             return
         try:
             from epub_exporter import 导出单篇
-            epub_path = 导出单篇(task.output_file, title=task.title)
+            epub_path = 导出单篇(task.output_file, title=task.title,
+                             source_url=getattr(task, 'url', ''))
             _log("GUI", f"EPUB 已导出 (单本): {epub_path}")
             self._notify(f"✅ EPUB 已导出: {os.path.basename(epub_path)}")
         except Exception as _e:

@@ -588,7 +588,7 @@ def 运行分段抓取(catalog_url: str, *, 每段: int = 300, 段间等待: flo
         if export_epub and 全本路径.is_file() and 合并结果.get('有正文', 0) > 0:
             try:
                 from epub_exporter import txt_to_epub
-                txt_to_epub(str(全本路径), title=novel_title)
+                txt_to_epub(str(全本路径), title=novel_title, source_url=catalog_url)
             except Exception as _e:
                 _log.info(f'[epub] 分段全本导出异常(不影响文本产物): {_e}')
         _任务事件.发布('输出文件', 路径=str(全本路径))

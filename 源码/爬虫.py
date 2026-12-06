@@ -2469,9 +2469,8 @@ class NovelSpider:
             _log.info("[通用检测] ⚠️ 未识别到任何已知内容模式, 将回退到域名分支")
             return None
         except Exception as e:
-            _log.info(f"[通用检测] ❌ 检测失败: {e}")
-            import traceback
-            traceback.print_exc()
+            _log.exc_debug(f"[通用检测] ❌ 检测失败: {e}", e,
+                           key=url, summary_level='INFO')
             return None
 
     def _extract_base64_blocks(self, url, headers, pattern, tag='base64'):
@@ -3683,9 +3682,8 @@ class NovelSpider:
                                 else:
                                     _log.info("[WAF驱动] 未找到 ?page= 链接, 本章分页结束")
                 except Exception as e:
-                    _log.info(f"[WAF驱动] Selenium抓取失败: {e}")
-                    import traceback
-                    traceback.print_exc()
+                    _log.exc_debug(f"[WAF驱动] Selenium抓取失败: {e}", e,
+                                   key=current_url, summary_level='INFO')
 
             # 对于siteO、siteU、siteV、siteT网站，尝试使用Selenium
             # (siteW改用上方Base64解码分支，无需Selenium)
@@ -4960,7 +4958,7 @@ class NovelSpider:
                     and (total - len(failed)) > 0:
                 try:
                     from epub_exporter import txt_to_epub
-                    txt_to_epub(output_file, title=novel_title)
+                    txt_to_epub(output_file, title=novel_title, source_url=catalog_url)
                 except Exception as e:
                     _log.info(f"[epub] 导出异常(不影响抓取结果): {e}")
         else:
