@@ -382,10 +382,11 @@ class Test远控开关与生命周期(unittest.TestCase):
         (uvicorn 冷启动导入+绑定需数秒, 固定 sleep/早打请求都会假失败)"""
         import time as _t
         import urllib.request as _u
+        直连opener = _u.build_opener(_u.ProxyHandler({}))
         for _ in range(int(上限秒 * 2)):
             try:
-                r = _u.urlopen(f'http://127.0.0.1:{端口}/api/v1/healthz',
-                               timeout=2)
+                r = 直连opener.open(f'http://127.0.0.1:{端口}/api/v1/healthz',
+                                  timeout=2)
                 if r.status == 200:
                     return True
             except Exception:

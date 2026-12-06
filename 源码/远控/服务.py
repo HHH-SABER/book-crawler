@@ -475,8 +475,8 @@ def 创建任务(body: dict, k: Optional[str] = None,
     品类 = 品类别名[raw_kind.strip()]
 
     mode = (body or {}).get("mode", "full")
-    if mode not in ("full", "test", "range"):
-        raise HTTPException(status_code=400, detail="mode 仅支持 full/test/range")
+    if mode not in ("full", "test", "range", "segmented"):
+        raise HTTPException(status_code=400, detail="mode 仅支持 full/test/range/segmented")
     if 品类 == "漫画" and mode != "full":
         raise HTTPException(status_code=400, detail="漫画仅支持 mode=full")
     chapter_range = (body or {}).get("chapter_range")
@@ -503,6 +503,11 @@ def 创建任务(body: dict, k: Optional[str] = None,
             raise HTTPException(status_code=400,
                                 detail="volume_bounds 必须是字符串")
         品类参数 = {"导出格式": 格式, "卷界": 卷界.strip()}
+    elif mode == "segmented":
+        raw_seg = (body or {}).get("segment_size", 300)
+        if type(raw_seg) is not int or raw_seg < 1:
+            raise HTTPException(status_code=400, detail="segment_size 必须是正整数")
+        品类参数 = {"每段章数": raw_seg}
     # 增量透传 (EXE/桌面批量用): incremental=True 默认 unique_title=False ——
     # 增量语义是续写原文件, True 会另存 "书名(1).txt" 使旧正文无法参与增量搬运;
     # 显式传入 unique_title 时以显式为准 (与 GUI"一键更新书架"同参数组合)

@@ -6028,12 +6028,12 @@ class CrawlOptions:
 
     默认值与旧 run_crawl 的位置参数一一对应, 语义不变。
     """
-    mode: str = "full"                      # list / full / test / range
+    mode: str = "full"                      # list / full / test / range / segmented
     sort_chapters: bool = True              # 是否按章节数字排序
     output_dir: str = None                  # None = 默认 项目根/抓取结果
     resume: bool = True                     # 断点续传
     show_progress: bool = True              # 进度条
-    chapter_range: tuple = None             # (start, end) 1-based, 仅 range 模式
+    chapter_range: tuple = None             # (start, end) 1-based, range/segmented 使用
     threads: int = None                     # None = 速度自适应选档; >0 = 固定
     delay: float = None                     # None = 自适应档位决定; >0 = 固定间隔
     stop_event: object = None               # threading.Event, GUI 停止按钮
@@ -6042,6 +6042,7 @@ class CrawlOptions:
     incremental: bool = False               # 24h 内已抓且未变化的章节跳过
     txt_indent: bool = None                 # None = 读配置默认开
     dedupe: bool = True                     # 完成后自动查重; --no-dedupe 关闭
+    segment_size: int = 0                   # >0 时供 segmented 模式每段章数 (0=默认300)
 
 
 _OPTION_字段 = tuple(f for f in CrawlOptions.__dataclass_fields__)
@@ -6151,6 +6152,26 @@ def run_crawl(catalog_url, opt: CrawlOptions = None, **旧参数):
 
     # 章节页 → 目录页规范化 (必须在标题预取/目录解析前; 幂等, run() 内会再调一次)
     catalog_url = _规范化目录URL(catalog_url)
+
+    if mode == "segmented":
+        from 分段抓取 import 运行分段抓取
+        每段 = int(getattr(opt, 'segment_size', 0) or 300)
+        起始章 = chapter_range[0] if chapter_range else 1
+        结束章 = chapter_range[1] if chapter_range else None
+        结果 = 运行分段抓取(
+            catalog_url,
+            每段=每段,
+            输出目录=output_dir,
+            起始章=起始章,
+            结束章=结束章,
+            threads=threads,
+            delay=delay,
+            stop_event=stop_event,
+            export_epub=export_epub,
+            txt_indent=txt_indent,
+            resume=resume,
+        )
+        return 结果.get('输出文件', '')
 
     base_url = get_base_url(catalog_url)
     _log.info(f"提取到基础URL: {base_url}")
@@ -6474,6 +6495,102 @@ def _parse_batch_opts(argv, start_idx):
     return opts
 
 
+def _cli_merge_segments(argv: list) -> int:
+    """CLI `--merge` 入口: 扫描分段目录并合并全本 + 输出缺口报告。"""
+    if len(argv) < 3:
+        _log.info("⚠️ --merge 后需要分段目录路径")
+        return 2
+    seg_dir = argv[2]
+    title, total, output_path, include_dedupe = None, None, None, False
+    i = 3
+    while i < len(argv):
+        a = argv[i]
+        if a == "--title" and i + 1 < len(argv):
+            title = argv[i + 1]
+            i += 1
+        elif a == "--total" and i + 1 < len(argv):
+            try:
+                total = max(1, int(argv[i + 1]))
+            except ValueError:
+                _log.info("⚠️ --total 后必须是正整数")
+                return 2
+            i += 1
+        elif a == "--output" and i + 1 < len(argv):
+            output_path = argv[i + 1]
+            i += 1
+        elif a == "--include-dedupe":
+            include_dedupe = True
+        else:
+            _log.info(f"⚠️ 未知参数: {a}")
+            return 2
+        i += 1
+
+    from 分段抓取 import 扫描分段文件, 合并分段
+    files = 扫描分段文件(seg_dir, 书名=title, 含隔离区=include_dedupe)
+    if not files:
+        _log.info(f"⚠️ 目录中未找到匹配的分段文件 (*_第A-B章.txt): {seg_dir}")
+        return 1
+    out_file = output_path or str(Path(seg_dir) / f"{title or '合并全本'}.txt")
+    res = 合并分段(files, out_file, 书名=title or Path(out_file).stem,
+                   期望总章数=total, 写缺口报告=True)
+    _log.info(f"[合并] ✅ 完成: {res['输出文件']} (有正文 {res['有正文']}, "
+              f"缺章 {len(res['缺章'])}, 空章 {len(res['空章'])}, 总字数 {res['总字数']:,})")
+    return 0
+
+
+def _cli_fill_gaps(argv: list) -> int:
+    """CLI `--fill-gaps` 入口: 审计全本缺口并补抓回填。"""
+    if len(argv) < 4:
+        _log.info("⚠️ 用法: python 爬虫.py --fill-gaps <全本.txt> <目录页URL> [--total N]")
+        return 2
+    book_file, catalog_url = argv[2], argv[3]
+    total, threads_arg, delay_arg, max_span = None, None, None, 10
+    i = 4
+    while i < len(argv):
+        a = argv[i]
+        if a == "--total" and i + 1 < len(argv):
+            try:
+                total = max(1, int(argv[i + 1]))
+            except ValueError:
+                _log.info("⚠️ --total 后必须是正整数")
+                return 2
+            i += 1
+        elif a == "--threads" and i + 1 < len(argv):
+            try:
+                threads_arg = max(1, min(int(argv[i + 1]), 16))
+            except ValueError:
+                _log.info("⚠️ --threads 后必须是数字")
+                return 2
+            i += 1
+        elif a == "--delay" and i + 1 < len(argv):
+            try:
+                delay_arg = max(0.0, float(argv[i + 1]))
+            except ValueError:
+                _log.info("⚠️ --delay 后必须是数字")
+                return 2
+            i += 1
+        elif a == "--max-span" and i + 1 < len(argv):
+            try:
+                max_span = max(1, int(argv[i + 1]))
+            except ValueError:
+                _log.info("⚠️ --max-span 后必须是正整数")
+                return 2
+            i += 1
+        else:
+            _log.info(f"⚠️ 未知参数: {a}")
+            return 2
+        i += 1
+
+    from 分段抓取 import 补缺全本
+    res = 补缺全本(book_file, catalog_url, 期望总章数=total, 最大跨度=max_span,
+                   threads=threads_arg, delay=delay_arg)
+    m = res.get('合并') or {}
+    _log.info(f"[补缺] ✅ 完成: 补抓窗口 {res['补抓窗口数']} 个 → {res['输出文件']}"
+              + (f" (有正文 {m.get('有正文')}, 缺章 {len(m.get('缺章', []))}, 空章 {len(m.get('空章', []))})"
+                 if m else ""))
+    return 0
+
+
 if __name__ == "__main__":
     # ===== CLI 模式日志落盘: 所有 print 同时写入 日志/YYYY-MM-DD.log =====
     # GUI 模式由 task_manager.TaskLogRedirector 统一落盘, 此处仅 CLI 生效
@@ -6562,6 +6679,12 @@ if __name__ == "__main__":
                     incremental=True, txt_indent=opts['txt_indent']))
             exit(0)
 
+        # ===== 分段合并 / 缺口补抓独立入口 =====
+        if sys.argv[1] == "--merge":
+            exit(_cli_merge_segments(sys.argv))
+        if sys.argv[1] == "--fill-gaps":
+            exit(_cli_fill_gaps(sys.argv))
+
         # ===== 批量模式: --batch 清单文件 或 多个 URL 参数 =====
         if sys.argv[1] == "--batch":
             if len(sys.argv) < 3:
@@ -6627,6 +6750,7 @@ if __name__ == "__main__":
         export_epub = False   # --epub: 抓取后同时导出 EPUB
         txt_indent_arg = None   # None = 读配置; --no-txt-indent → False
         dedupe_arg = True       # --no-dedupe → False
+        segment_size_arg = 0    # --segment [N] → 分段抓取每段章数
         i = 2
         argv = sys.argv
         while i < len(argv):
@@ -6635,6 +6759,12 @@ if __name__ == "__main__":
                 mode = "list"
             elif arg == "--test":
                 mode = "test"
+            elif arg == "--segment":
+                mode = "segmented"
+                segment_size_arg = 300
+                if i + 1 < len(argv) and re.fullmatch(r'\d+', argv[i + 1]):
+                    segment_size_arg = max(1, int(argv[i + 1]))
+                    i += 1
             elif arg == "--no-sort":
                 sort_chapters = False
             elif arg == "--sort":
@@ -6714,7 +6844,7 @@ if __name__ == "__main__":
                 _log.info(f"⚠️ 未知参数: {arg}")
                 exit(2)
             i += 1
-        if chapter_range_arg:
+        if chapter_range_arg and mode != "segmented":
             mode = "range"
         run_crawl(catalog_url, opt=CrawlOptions(
             mode=mode, sort_chapters=sort_chapters,
@@ -6723,7 +6853,7 @@ if __name__ == "__main__":
             chapter_range=chapter_range_arg,
             threads=threads_arg, delay=delay_arg,
             export_epub=export_epub, txt_indent=txt_indent_arg,
-            dedupe=dedupe_arg))
+            dedupe=dedupe_arg, segment_size=segment_size_arg))
     else:
         # 帮助信息
         if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
@@ -6744,6 +6874,9 @@ if __name__ == "__main__":
             _log.info("  python 爬虫.py <URL> --epub            抓取完成后同时导出 EPUB")
             _log.info("  python 爬虫.py <URL> --no-txt-indent   关闭TXT段首缩进 (默认: 缩进+段间空行)")
             _log.info("  python 爬虫.py <URL> --no-dedupe       禁用完成后自动去重")
+            _log.info("  python 爬虫.py <URL> --segment [N]     超长书按每段 N 章抓取并自动合并补缺 (默认 300)")
+            _log.info("  python 爬虫.py --merge <分段目录>      合并已有分段并生成缺口报告")
+            _log.info("  python 爬虫.py --fill-gaps <全本.txt> <URL>  审计缺口并补抓回填")
             _log.info("  python 爬虫.py -h / --help             显示帮助")
             exit(0)
         # 交互式菜单

@@ -80,6 +80,7 @@ class InputBar:
         self.mode_dropdown = None
         self.start_chapter = None
         self.end_chapter = None
+        self.segment_size_input = None
         self.resume_switch = None
         self.output_dir_input = None
         self.stop_btn = None
@@ -151,6 +152,7 @@ class InputBar:
                 ft.dropdown.Option("list", "仅看目录"),
                 ft.dropdown.Option("test", "测试首章"),
                 ft.dropdown.Option("range", "章节区间"),
+                ft.dropdown.Option("segmented", "分段抓取"),
             ],
             on_select=self._on_mode_change,
         )
@@ -164,6 +166,12 @@ class InputBar:
             label="结束章", width=80, dense=True, visible=False,
             text_style=ft.TextStyle(size=SIZE_LABEL, font_family=FONT_STACK),
             input_filter=ft.NumbersOnlyInputFilter(),
+        )
+        self.segment_size_input = ft.TextField(
+            label="每段章数", width=90, dense=True, value="300", visible=False,
+            text_style=ft.TextStyle(size=SIZE_LABEL, font_family=FONT_STACK),
+            input_filter=ft.NumbersOnlyInputFilter(),
+            tooltip="超长书按段抓取并自动合并与补缺 (默认 300)",
         )
 
     def _构建主操作行(self) -> ft.Row:
@@ -244,7 +252,8 @@ class InputBar:
                                       tooltip="打开结果输出文件夹")
 
         return ft.Row([import_btn, paste_btn, self.start_chapter,
-                       self.end_chapter, self.resume_switch, self.epub_switch,
+                       self.end_chapter, self.segment_size_input,
+                       self.resume_switch, self.epub_switch,
                        self.导出格式_dd, self.卷界_input, self.提示音_switch,
                        self.output_dir_input, open_folder_btn],
                       # 批 2 密度对齐: spacing 6→4, 使该行在 1265 逻辑宽下一行排完
@@ -320,6 +329,8 @@ class InputBar:
             # 漫画的"区间"就是话范围: 复用同一对输入框, 只换文案
             self.start_chapter.visible = True
             self.end_chapter.visible = True
+            if self.segment_size_input is not None:
+                self.segment_size_input.visible = False
             self.start_chapter.label = "起始话"
             self.end_chapter.label = "结束话"
             self.url_input.label = "漫画详情页URL"
@@ -329,6 +340,8 @@ class InputBar:
         else:
             self.start_chapter.visible = self.mode_dropdown.value == "range"
             self.end_chapter.visible = self.mode_dropdown.value == "range"
+            if self.segment_size_input is not None:
+                self.segment_size_input.visible = self.mode_dropdown.value == "segmented"
             self.start_chapter.label = "起始章"
             self.end_chapter.label = "结束章"
             self.url_input.label = "小说目录页URL"
@@ -338,10 +351,13 @@ class InputBar:
         self._局部刷()
 
     def _on_mode_change(self, e):
-        """模式切换时显示/隐藏章节区间输入"""
+        """模式切换时显示/隐藏章节区间或每段章数输入"""
         is_range = self.mode_dropdown.value == "range"
+        is_seg = self.mode_dropdown.value == "segmented"
         self.start_chapter.visible = is_range
         self.end_chapter.visible = is_range
+        if self.segment_size_input is not None:
+            self.segment_size_input.visible = is_seg
         self._局部刷(e)
 
     def _notify(self, msg: str):
@@ -441,6 +457,17 @@ class InputBar:
             except (ValueError, TypeError):
                 self._notify("请输入有效的章节号")
                 return
+        elif mode == "segmented":
+            raw_seg = (getattr(self.segment_size_input, 'value', '') or '').strip()
+            try:
+                每段 = int(raw_seg) if raw_seg else 300
+                if 每段 < 1:
+                    self._notify("每段章数必须是正整数")
+                    return
+            except (ValueError, TypeError):
+                self._notify("请输入有效的每段章数")
+                return
+            品类参数 = {"每段章数": 每段}
 
         # 速度自适应: 不传线程/间隔, 由程序评估设备与站点后自动选档
         threads, delay = None, None
@@ -468,6 +495,7 @@ class InputBar:
                 else:
                     existing.resume = self.resume_switch.value
                     existing.export_epub = self.epub_switch.value
+                    existing.品类参数 = 品类参数
                 if (self.output_dir_input.value or '').strip():
                     existing.output_dir = self.output_dir_input.value.strip()
                 if self.task_manager.restart_task(existing.task_id):

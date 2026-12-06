@@ -1333,6 +1333,8 @@ class TaskManager:
         # 拿到闸门 = 真正开抓, 由「等待中」转「抓取中」
         task.status = 'running'
         try:
+            _seg_size = (int((getattr(task, '品类参数', None) or {}).get('每段章数') or 300)
+                         if mode == 'segmented' else 0)
             run_crawl(
                 url,
                 opt=CrawlOptions(
@@ -1348,6 +1350,7 @@ class TaskManager:
                     unique_title=unique_title,
                     export_epub=task.export_epub,
                     incremental=incremental or task.incremental,
+                    segment_size=_seg_size,
                 ),
             )
         finally:

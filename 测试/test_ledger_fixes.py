@@ -150,6 +150,16 @@ class Test内网地址校验(unittest.TestCase):
 # ====================================================================
 class Test引擎降级链(unittest.TestCase):
 
+    def setUp(self):
+        from unittest import mock
+        import 地址安全 as A
+        A._解析缓存.clear()
+        self.addCleanup(A._解析缓存.clear)
+        p = mock.patch('socket.getaddrinfo',
+                       return_value=[(2, 1, 6, '', ('93.184.216.34', 0))])
+        p.start()
+        self.addCleanup(p.stop)
+
     def _管理器(self):
         m = 请求引擎.请求引擎管理器()
         m.可用.update({'requests': True, 'curl_cffi': True, 'cloudscraper': True})

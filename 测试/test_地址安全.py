@@ -110,6 +110,11 @@ class Test放行(unittest.TestCase):
 
 class Test响应链(unittest.TestCase):
 
+    def setUp(self):
+        import 地址安全 as A
+        A._解析缓存.clear()
+        self.addCleanup(A._解析缓存.clear)
+
     def _响应(self, url, 历史URL=None):
         return 引擎模块.引擎响应(status_code=200, url=url, 历史URL=历史URL or [])
 
