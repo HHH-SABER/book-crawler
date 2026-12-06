@@ -14,7 +14,9 @@
 合规: 仅供个人阅读备份，限速 0.35s/张、串行、不重试轰炸；不二次分发。
 """
 import json
+import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +24,8 @@ from typing import List, Optional, Tuple
 from urllib.parse import urljoin
 
 import requests
+
+from _调试 import _dbg
 
 UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
@@ -202,10 +206,102 @@ def 下载章节图片(urls: List[str], 目标目录: Path, 会话: requests.Ses
     return 成功, 跳过
 
 
+def _状态文件路径(输出目录: Path) -> Path:
+    """漫画书目目录下的增量状态文件（与输出目录同驻，原子更新）。"""
+    return Path(输出目录) / '.manga_state.json'
+
+
+def 加载状态(输出目录: Path) -> dict:
+    """加载 `<书目录>/.manga_state.json`；缺失或损坏时降级为空状态。"""
+    p = _状态文件路径(输出目录)
+    if not p.is_file():
+        return {'章节': {}}
+    try:
+        data = json.loads(p.read_text(encoding='utf-8'))
+        if isinstance(data, dict) and isinstance(data.get('章节'), dict):
+            return data
+    except (OSError, ValueError) as _e:
+        _dbg('漫画抓取', f'状态文件损坏或不可读，按空状态处理: {type(_e).__name__}: {_e}')
+    return {'章节': {}}
+
+
+def 保存状态(输出目录: Path, 状态: dict, 日志=None) -> None:
+    """原子写入漫画增量状态文件（tmp + os.replace）。"""
+    p = _状态文件路径(输出目录).resolve()
+    tmp = None
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(f'{p.name}.tmp.{os.getpid()}.{threading.get_ident()}')
+        tmp.write_text(json.dumps(状态, ensure_ascii=False, indent=2),
+                       encoding='utf-8')
+        os.replace(tmp, p)
+    except OSError as _e:
+        if 日志:
+            日志(f'[状态] 增量状态保存失败（不影响已下载图片）: {type(_e).__name__}: {_e}')
+        _dbg('漫画抓取', f'状态保存失败: {type(_e).__name__}: {_e}')
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass  # 刻意静默: 临时文件清理由操作系统兜底
+
+
+def _统计有效图片(话目录: Path) -> int:
+    """统计单话目录内的有效图片数（后缀匹配且 >1KB）。"""
+    if not 话目录.is_dir():
+        return 0
+    return sum(
+        1 for p in 话目录.iterdir()
+        if p.is_file() and 图后缀.search(p.name) and p.stat().st_size > 1024
+    )
+
+
+def 话已完整(输出目录: Path, 章: 章节, 状态: dict) -> Tuple[bool, int]:
+    """判定该话在本地是否已完整存在，返回 (是否完整, 有效页数)。"""
+    输出目录 = Path(输出目录)
+    章节记录表 = 状态.get('章节') if isinstance(状态, dict) else None
+    记录 = 章节记录表.get(章.url) if isinstance(章节记录表, dict) else None
+    if isinstance(记录, dict):
+        if not 记录.get('已完成'):
+            return False, 0
+        目录名 = str(记录.get('目录名') or f'{章.序号:03d}_{章.标题[:20]}')
+        已有页 = _统计有效图片(输出目录 / 目录名)
+        预期页 = max(1, int(记录.get('页数') or 1))
+        return (True, 已有页) if 已有页 >= 预期页 else (False, 已有页)
+    # 仅当状态文件无记录时，兼容历史无状态目录：含有效图片即视为已完成
+    兼容目录 = 输出目录 / f'{章.序号:03d}_{章.标题[:20]}'
+    已有页 = _统计有效图片(兼容目录)
+    if 已有页 >= 1:
+        return True, 已有页
+    return False, 0
+
+
+def _记爬取历史(url: str, 状态码: int, 耗时秒: float,
+                content: bytes = b'', 错误原因: str = '') -> None:
+    """容错记账到全局 爬取历史（单话维度，不阻塞抓取）。"""
+    try:
+        from 爬取历史 import 取爬取历史
+        取爬取历史().记录请求(url, 状态码, 耗时秒, content=content,
+                              错误原因=错误原因)
+    except Exception as _e:
+        _dbg('漫画抓取', f'爬取历史记录失败(忽略): {type(_e).__name__}: {_e}')
+
+
+def _刷爬取历史() -> None:
+    """尝试强制刷新爬取历史到磁盘。"""
+    try:
+        from 爬取历史 import 取爬取历史
+        取爬取历史().flush(force=True)
+    except Exception as _e:
+        _dbg('漫画抓取', f'爬取历史刷盘失败(忽略): {type(_e).__name__}: {_e}')
+
+
 # ------------------------------------------------------------------ 整本
 def 抓整本(详情url: str, 输出根: Path, 章范围: Optional[Tuple[int, int]] = None,
-          间隔: float = 0.35, 日志=print, 停止事件=None, 标题回调=None) -> dict:
-    """抓整本漫画。返回统计 dict（含 已停止 标志）。
+          间隔: float = 0.35, 日志=print, 停止事件=None, 标题回调=None,
+          增量: bool = False, 记历史: bool = True) -> dict:
+    """抓整本漫画。返回统计 dict（含 已停止 / 跳过话数 / 新增话数 标志）。
 
     2026-11-10 任务化: 停止事件 每话/每页检查一次; 标题回调 在解析出书名后
     立即调用（任务表可提前显示标题, 不必等整本跑完）。两者都是可选参数,
@@ -242,9 +338,11 @@ def 抓整本(详情url: str, 输出根: Path, 章范围: Optional[Tuple[int, in
     if 标题回调:
         标题回调(书名)
 
+    状态 = 加载状态(输出目录)
     驱动 = None
     已停止 = False
     总成功 = 总跳过 = 总页 = 0
+    跳过话数 = 新增话数 = 0
     已渲染章数 = 0      # 浏览器每跑 N 章就重建一次 (见下)
     try:
         for 章 in 章节s:
@@ -252,6 +350,15 @@ def 抓整本(详情url: str, 输出根: Path, 章范围: Optional[Tuple[int, in
                 已停止 = True
                 日志('[停止] 收到停止请求, 保留已下载内容')
                 break
+            if 增量:
+                完整, 已有页 = 话已完整(输出目录, 章, 状态)
+                if 完整:
+                    跳过话数 += 1
+                    总跳过 += 已有页
+                    总页 += 已有页
+                    日志(f'[第{章.序号}/{len(章节s)}话] 增量跳过 (已有 {已有页} 页)')
+                    continue
+            章开始 = time.monotonic()
             if 站.需渲染:
                 # 长任务稳定性 (2026-11-10 实测): 同一浏览器连续渲染约 30 章后
                 # 会退化 —— 之后每章都取不到图, 而重开浏览器立刻恢复。故每 15
@@ -282,6 +389,9 @@ def 抓整本(详情url: str, 输出根: Path, 章范围: Optional[Tuple[int, in
                 urls = 解析图片列表(html, 章.url, 站名)
             if not urls:
                 日志(f'[警告] 第{章.序号}话未取到图片: {章.url}')
+                if 记历史:
+                    _记爬取历史(章.url, 0, time.monotonic() - 章开始,
+                                b'', '未取到图片')
                 continue
             目录 = 输出目录 / f'{章.序号:03d}_{章.标题[:20]}'
             成功, 跳过 = 下载章节图片(urls, 目录, 会话, 章.url, 间隔, 日志,
@@ -294,15 +404,38 @@ def 抓整本(详情url: str, 输出根: Path, 章范围: Optional[Tuple[int, in
                 已停止 = True
                 日志('[停止] 收到停止请求, 保留已下载内容')
                 break
+            if 成功 + 跳过 >= len(urls):
+                状态.setdefault('章节', {})[章.url] = {
+                    '序号': 章.序号,
+                    '标题': 章.标题,
+                    '目录名': 目录.name,
+                    '页数': len(urls),
+                    '已完成': True,
+                    '更新时间': time.strftime('%Y-%m-%d %H:%M:%S'),
+                }
+                保存状态(输出目录, 状态, 日志=日志)
+                if 成功 > 0:
+                    新增话数 += 1
+                if 记历史:
+                    _记爬取历史(
+                        章.url, 200, time.monotonic() - 章开始,
+                        f'{书名}:{章.序号}:{len(urls)}'.encode('utf-8'))
+            elif 记历史:
+                _记爬取历史(
+                    章.url, 0, time.monotonic() - 章开始,
+                    b'', f'仅下载 {成功 + 跳过}/{len(urls)} 页')
     finally:
         if 驱动 is not None:
             try:
                 驱动.quit()
             except Exception:
                 pass    # 刻意静默: 浏览器收尾失败不影响已下载结果
+        if 记历史:
+            _刷爬取历史()
 
     return {'书名': 书名, '目录': str(输出目录), '章节数': len(章节s),
             '总页数': 总页, '新下载': 总成功, '跳过': 总跳过,
+            '跳过话数': 跳过话数, '新增话数': 新增话数,
             '已停止': 已停止}
 
 
@@ -325,7 +458,7 @@ if __name__ == '__main__':
     import argparse
 
     ap = argparse.ArgumentParser(description='漫画抓取（个人阅读备份，限速串行）')
-    ap.add_argument('详情页', help='漫画详情页 URL')
+    ap.add_argument('详情页', nargs='?', help='漫画详情页 URL（配合 --update 时可省略）')
     ap.add_argument('--out', default=None, help='输出根目录（默认 抓取结果/漫画）')
     ap.add_argument('--章范围', default='', help='如 1-47；留空=全部')
     ap.add_argument('--间隔', type=float, default=0.35, help='每张图间隔秒（默认 0.35）')
@@ -335,29 +468,71 @@ if __name__ == '__main__':
                     help='按卷导出, 如 8,16,24,32,40,47（配合 --格式; 留空则按话）')
     ap.add_argument('--cbz', action='store_true',
                     help='[兼容] 等同 --格式 cbz（按话打包）')
+    ap.add_argument('--incremental', action='store_true',
+                    help='增量模式: 跳过本地已完整话，仅补抓新话或残话')
+    ap.add_argument('--update', action='store_true',
+                    help='一键更新书架中已登记的漫画（增量追更）')
     a = ap.parse_args()
 
     from _path_utils import get_default_output_dir
     根 = Path(a.out) if a.out else (Path(get_default_output_dir()) / '漫画')
+
+    def _按参数导出(源目录: Path, 格式名: str, 卷界文本: str = '') -> None:
+        if not 格式名 or 格式名 == 'pages':
+            return
+        import 漫画导出
+        if 卷界文本:
+            话数 = len(漫画导出.找话目录(源目录))
+            结果 = 漫画导出.导出(源目录, 格式=格式名, 单位='卷',
+                                卷界=漫画导出.解析卷界(卷界文本, 话数))
+        else:
+            结果 = 漫画导出.导出(源目录, 源目录, 格式=格式名, 单位='话', 写索引=False)
+        print(f"{结果['格式'].upper()}: {len(结果['册s'])} 个 → {结果['输出目录']}")
+        for _p in 结果['册s']:
+            print(f"  {_p.name}  {_p.stat().st_size / 1048576:.1f} MB")
+
+    if a.update:
+        import 书架
+        comics = 书架.列出(品类='漫画')
+        if not comics:
+            print('[书架] 暂无已登记漫画')
+            raise SystemExit(0)
+        print(f'[书架] 一键更新 {len(comics)} 部漫画 (增量追更)')
+        for it in comics:
+            _url = it.get('目录URL', '')
+            if not _url:
+                continue
+            _cfg = it.get('品类参数') or {}
+            _fmt = a.格式 or ('cbz' if a.cbz else '') or str(_cfg.get('导出格式') or '')
+            _vj = a.卷界 or str(_cfg.get('卷界') or '')
+            print(f"\n===== 追更: {it.get('标题') or _url} =====")
+            统计 = 抓整本(_url, 根, 间隔=a.间隔, 增量=True,
+                         日志=lambda m: print(m, flush=True))
+            print('完成:', 统计)
+            if not 统计.get('已停止'):
+                _按参数导出(Path(统计['目录']), _fmt, _vj)
+                书架.记录(统计['书名'], _url, 统计['目录'], 品类='漫画',
+                         品类参数={'导出格式': _fmt or 'pages', '卷界': _vj.strip()})
+        raise SystemExit(0)
+
+    if not a.详情页:
+        ap.error('需要提供 详情页 URL（或使用 --update）')
+
     范围 = None
     if a.章范围:
         起, 止 = a.章范围.split('-')
         范围 = (int(起), int(止))
-    统计 = 抓整本(a.详情页, 根, 章范围=范围, 间隔=a.间隔,
+    统计 = 抓整本(a.详情页, 根, 章范围=范围, 间隔=a.间隔, 增量=a.incremental,
                  日志=lambda m: print(m, flush=True))
     print('\n完成:', 统计)
 
     # 导出: 与 漫画卷册 共用同一实现（漫画导出），避免两套规格
     格式 = a.格式 or ('cbz' if a.cbz else '')
-    if 格式 and 格式 != 'pages':
-        import 漫画导出
-        源 = Path(统计['目录'])
-        if a.卷界:
-            话数 = len(漫画导出.找话目录(源))
-            结果 = 漫画导出.导出(源, 格式=格式, 单位='卷',
-                                卷界=漫画导出.解析卷界(a.卷界, 话数))
-        else:
-            结果 = 漫画导出.导出(源, 源, 格式=格式, 单位='话', 写索引=False)
-        print(f"{结果['格式'].upper()}: {len(结果['册s'])} 个 → {结果['输出目录']}")
-        for _p in 结果['册s']:
-            print(f"  {_p.name}  {_p.stat().st_size / 1048576:.1f} MB")
+    _按参数导出(Path(统计['目录']), 格式, a.卷界)
+    if not 统计.get('已停止'):
+        try:
+            import 书架
+            书架.记录(统计['书名'], a.详情页, 统计['目录'], 品类='漫画',
+                     品类参数={'导出格式': 格式 or 'pages', '卷界': a.卷界.strip()})
+        except Exception as _e_shelf:
+            print(f'[书架] 漫画登记失败（不影响已下载内容）: {type(_e_shelf).__name__}: {_e_shelf}')

@@ -76,7 +76,14 @@ class DetailDrawer:
         # tick 每秒调 update_views(), 空集合时直接返回 → 空闲零 patch。
         self._dirty = set()
         self._files = []
+        self._file_entries = []
         self._selected_file = None
+        # 漫画预览状态
+        self._manga_chapters = []
+        self._manga_pages = []
+        self._manga_ch_idx = 0
+        self._manga_page_idx = 0
+        self._manga_dir = ""
         # UI 引用
         self.container = None
         self._title_text = None
@@ -86,6 +93,13 @@ class DetailDrawer:
         self._preview_view = None
         self._file_list = None
         self._file_content = None
+        self._text_preview_box = None
+        self._manga_preview = None
+        self._manga_ch_dd = None
+        self._manga_prev_btn = None
+        self._manga_next_btn = None
+        self._manga_page_info = None
+        self._manga_image = None
         self._file_info = None
 
     # ------------------------------------------------------------------ UI
@@ -122,6 +136,47 @@ class DetailDrawer:
             text_style=ft.TextStyle(size=SIZE_SMALL, font_family=FONT_STACK),
             border_color=ft.Colors.OUTLINE_VARIANT,
         )
+        self._text_preview_box = ft.Container(content=self._file_content,
+                                              expand=True, visible=True)
+        self._manga_ch_dd = ft.Dropdown(
+            label="选择话", dense=True, expand=True,
+            text_style=ft.TextStyle(size=SIZE_TINY, font_family=FONT_STACK),
+            on_select=lambda e: self._on_manga_chapter_change(),
+        )
+        self._manga_prev_btn = ft.IconButton(
+            icon=ft.Icons.CHEVRON_LEFT, icon_size=16, tooltip="上一页",
+            on_click=lambda e: self._step_manga_page(-1),
+            style=ft.ButtonStyle(padding=4, shape=ft.RoundedRectangleBorder(radius=6)),
+        )
+        self._manga_next_btn = ft.IconButton(
+            icon=ft.Icons.CHEVRON_RIGHT, icon_size=16, tooltip="下一页",
+            on_click=lambda e: self._step_manga_page(1),
+            style=ft.ButtonStyle(padding=4, shape=ft.RoundedRectangleBorder(radius=6)),
+        )
+        self._manga_page_info = ft.Text(
+            "0/0 页", size=SIZE_TINY, font_family=FONT_STACK,
+            color=ft.Colors.ON_SURFACE_VARIANT,
+        )
+        self._manga_image = ft.Image(
+            src="",
+            fit=ft.BoxFit.CONTAIN if hasattr(ft, 'BoxFit') else 'contain',
+            expand=True,
+        )
+        _manga_open_dir_btn = ft.IconButton(
+            icon=ft.Icons.FOLDER_OPEN, icon_size=16, tooltip="打开漫画目录",
+            on_click=lambda e: self._open_folder(self._manga_dir) if self._manga_dir else None,
+            style=ft.ButtonStyle(padding=4, shape=ft.RoundedRectangleBorder(radius=6)),
+        )
+        self._manga_preview = ft.Column([
+            ft.Row([self._manga_ch_dd, _manga_open_dir_btn], spacing=4),
+            ft.Row([
+                self._manga_prev_btn,
+                self._manga_page_info,
+                self._manga_next_btn,
+            ], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
+            ft.Container(content=self._manga_image, expand=True,
+                         alignment=ft.Alignment(0, 0)),
+        ], spacing=4, expand=True, visible=False)
         self._file_info = ft.Text("选择文件预览", size=SIZE_TINY,
                                   color=ft.Colors.ON_SURFACE_VARIANT,
                                   font_family=FONT_STACK, max_lines=1,
@@ -148,7 +203,8 @@ class DetailDrawer:
             ], spacing=4),
             ft.Container(content=self._file_list, height=180),
             self._file_info,
-            ft.Container(content=self._file_content, expand=True),
+            self._text_preview_box,
+            self._manga_preview,
         ], spacing=6)
         self._视图已建 = True
 
@@ -291,6 +347,17 @@ class DetailDrawer:
                                     else "查看抓取结果文件")
         if self._view == "preview":
             self._scan_files()
+            _cur_tid = task_id or self.task_manager.selected_task_id
+            _cur_task = self.task_manager.get_task(_cur_tid) if _cur_tid else None
+            _out = getattr(_cur_task, 'output_file', '') if _cur_task else ''
+            if _out and self._files:
+                _targets = [os.path.normcase(os.path.abspath(_out))]
+                if _out.endswith('_单行本'):
+                    _targets.append(os.path.normcase(os.path.abspath(_out[:-4])))
+                for idx, fp in enumerate(self._files):
+                    if os.path.normcase(os.path.abspath(fp)) in _targets:
+                        self._on_file_selected(idx)
+                        break
         else:
             self.refresh()
         self._update()
@@ -590,23 +657,34 @@ class DetailDrawer:
             color=ft.Colors.ON_SURFACE_VARIANT)
 
     def _构建输出行(self, task) -> ft.Row:
-        """输出文件行：文件名 + 导出 EPUB + 打开文件夹"""
+        """输出文件行：文件名 + 导出 EPUB(漫画时为预览图页) + 打开文件夹"""
         文件图标 = _令牌色(
             ft.Icon(ft.Icons.DESCRIPTION_OUTLINED, size=14), 'status-success')
-        return ft.Row([
-            文件图标,
-            ft.Text(os.path.basename(task.output_file),
-                    size=SIZE_TINY, font_family=FONT_STACK,
-                    color=ft.Colors.ON_SURFACE_VARIANT, expand=True,
-                    max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
-            ft.IconButton(
+        if getattr(task, '品类', '小说') == '漫画':
+            动作按钮 = ft.IconButton(
+                icon=ft.Icons.PHOTO_LIBRARY_OUTLINED, icon_size=16,
+                width=32, height=32,
+                tooltip="预览漫画图页",
+                on_click=lambda e, tid=task.task_id: self.open("preview", tid),
+                style=ft.ButtonStyle(
+                    padding=4, shape=ft.RoundedRectangleBorder(radius=6)),
+            )
+        else:
+            动作按钮 = ft.IconButton(
                 icon=ft.Icons.IMPORT_CONTACTS, icon_size=16,
                 width=32, height=32,
                 tooltip="导出 EPUB (单篇导出, 与全局导出同格式)",
                 on_click=lambda e: self._export_epub(task),
                 style=ft.ButtonStyle(
                     padding=4, shape=ft.RoundedRectangleBorder(radius=6)),
-            ),
+            )
+        return ft.Row([
+            文件图标,
+            ft.Text(os.path.basename(task.output_file) or task.output_file,
+                    size=SIZE_TINY, font_family=FONT_STACK,
+                    color=ft.Colors.ON_SURFACE_VARIANT, expand=True,
+                    max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+            动作按钮,
             ft.IconButton(
                 icon=ft.Icons.FOLDER_OPEN, icon_size=16,
                 width=32, height=32,
@@ -625,10 +703,11 @@ class DetailDrawer:
             font_family=FONT_STACK), 'status-error')
 
     def _open_folder(self, filepath: str):
-        """打开文件所在目录"""
+        """打开文件所在目录（若传入本身是目录，则直接打开该目录）"""
         try:
             import subprocess
-            d = os.path.dirname(os.path.abspath(filepath))
+            target = os.path.abspath(filepath)
+            d = target if os.path.isdir(target) else os.path.dirname(target)
             if os.name == 'nt':
                 os.startfile(d)
             elif sys.platform == 'darwin':
@@ -660,29 +739,64 @@ class DetailDrawer:
 
     # ----------------------------------------------------------- 文件预览
     def _scan_files(self):
-        """扫描输出目录 txt 文件 (主线程)"""
+        """扫描输出目录 txt 文件与 抓取结果/漫画/* 目录 (主线程)"""
         if self._file_list is None:
             return
+        from pathlib import Path as _Path
         self._file_list.controls.clear()
         self._files = []
+        self._file_entries = []
         output_dir = get_default_output_dir()
-        txt_files = glob.glob(os.path.join(output_dir, "*.txt"))
-        txt_files.sort(key=lambda x: os.path.getmtime(x), reverse=True)
-        if not txt_files:
+        entries = []
+        for fp in glob.glob(os.path.join(output_dir, "*.txt")):
+            if not os.path.isfile(fp):
+                continue
+            entries.append({
+                'kind': 'novel',
+                'path': fp,
+                'title': os.path.basename(fp),
+                'subtitle': f"{os.path.getsize(fp) / 1024:.1f} KB",
+                'mtime': os.path.getmtime(fp),
+            })
+        manga_root = _Path(output_dir) / '漫画'
+        if manga_root.is_dir():
+            try:
+                import 漫画导出
+                for sub in manga_root.iterdir():
+                    if not sub.is_dir():
+                        continue
+                    话s = 漫画导出.找话目录(sub)
+                    if not 话s:
+                        continue
+                    总页 = sum(len(漫画导出.列页(h)) for h in 话s)
+                    if 总页 <= 0:
+                        continue
+                    latest = max([sub.stat().st_mtime] + [h.stat().st_mtime for h in 话s])
+                    entries.append({
+                        'kind': 'manga',
+                        'path': str(sub),
+                        'title': f"[漫画] {sub.name}",
+                        'subtitle': f"{len(话s)} 话 · {总页} 页",
+                        'mtime': latest,
+                    })
+            except Exception as _e:
+                _dbg("详情面板", f'漫画目录扫描失败(忽略): {type(_e).__name__}: {_e}')
+        entries.sort(key=lambda x: x['mtime'], reverse=True)
+        if not entries:
             # 批 4: 手写小字 → 统一空态, 并**把输出目录写出来** ——
             # "没有结果"最常见的真实原因是用户改了输出目录, 不说清就查不出来。
             self._file_list.controls.append(states.空态(
                 图标=ft.Icons.FOLDER_OFF_OUTLINED, 标题='暂无抓取结果',
-                说明=f'输出目录里还没有 .txt 产物:\n{output_dir}', 填满=False))
+                说明=f'输出目录里还没有 .txt 或漫画产物:\n{output_dir}', 填满=False))
+            self._update()
             return
-        for i, fp in enumerate(txt_files):
-            size_kb = os.path.getsize(fp) / 1024
+        for i, ent in enumerate(entries):
             item = ft.Container(
                 content=ft.Column([
-                    ft.Text(os.path.basename(fp), size=SIZE_SMALL,
+                    ft.Text(ent['title'], size=SIZE_SMALL,
                             weight=WEIGHT_SUBTITLE, font_family=FONT_STACK,
                             max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
-                    ft.Text(f"{size_kb:.1f} KB", size=SIZE_TINY,
+                    ft.Text(ent['subtitle'], size=SIZE_TINY,
                             color=ft.Colors.ON_SURFACE_VARIANT,
                             font_family=FONT_STACK),
                 ], spacing=1),
@@ -692,18 +806,28 @@ class DetailDrawer:
                 ink=True,
                 on_click=lambda e, idx=i: self._on_file_selected(idx),
             )
-            self._files.append(fp)
+            self._files.append(ent['path'])
+            self._file_entries.append(ent)
             self._file_list.controls.append(item)
         self._update()
 
     def _on_file_selected(self, idx: int):
-        """选中文件 → 预览内容
+        """选中文件或漫画目录 → 预览内容
 
         M11 修复: 旧实现全量 read() 后才截断, 几十 MB 的书会冻结 UI 数秒;
         改为只读前 20 万字符。
         """
         if not (0 <= idx < len(self._files)):
             return
+        ent = (self._file_entries[idx]
+               if idx < len(getattr(self, '_file_entries', [])) else None)
+        if ent and ent.get('kind') == 'manga':
+            self._show_manga_preview(ent['path'])
+            return
+        if self._text_preview_box is not None:
+            self._text_preview_box.visible = True
+        if self._manga_preview is not None:
+            self._manga_preview.visible = False
         fp = self._files[idx]
         self._selected_file = fp
         content = ""
@@ -723,6 +847,102 @@ class DetailDrawer:
         self._file_info.value = (f"{os.path.basename(fp)} | {size_kb:.1f}KB "
                                  f"| 约{chapter_count}章")
         self._update()
+
+    def _show_manga_preview(self, manga_dir: str):
+        """切换右栏预览为漫画图页浏览器"""
+        from pathlib import Path as _Path
+        import 漫画导出
+        self._selected_file = manga_dir
+        self._manga_dir = manga_dir
+        话s = 漫画导出.找话目录(_Path(manga_dir))
+        self._manga_chapters = [(h, 漫画导出.列页(h)) for h in 话s]
+        self._manga_chapters = [(h, ps) for h, ps in self._manga_chapters if ps]
+        if self._text_preview_box is not None:
+            self._text_preview_box.visible = False
+        if self._manga_preview is not None:
+            self._manga_preview.visible = True
+        if self._manga_ch_dd is not None:
+            self._manga_ch_dd.options = [
+                ft.dropdown.Option(str(i), f"{漫画导出.话序(h.name)[1]} ({len(ps)}页)")
+                for i, (h, ps) in enumerate(self._manga_chapters)
+            ]
+        self._manga_ch_idx = 0
+        self._manga_page_idx = 0
+        if self._manga_chapters:
+            if self._manga_ch_dd is not None:
+                self._manga_ch_dd.value = "0"
+            self._manga_pages = self._manga_chapters[0][1]
+            总页 = sum(len(ps) for _, ps in self._manga_chapters)
+            self._file_info.value = (
+                f"[漫画] {os.path.basename(manga_dir)} | "
+                f"{len(self._manga_chapters)} 话 | 共 {总页} 页"
+            )
+        else:
+            self._manga_pages = []
+            self._file_info.value = f"[漫画] {os.path.basename(manga_dir)} | 暂无有效图片"
+        self._render_manga_page()
+        self._update()
+
+    def _on_manga_chapter_change(self):
+        if not self._manga_chapters or self._manga_ch_dd is None:
+            return
+        try:
+            idx = int(self._manga_ch_dd.value or "0")
+        except (ValueError, TypeError):
+            idx = 0
+        idx = max(0, min(len(self._manga_chapters) - 1, idx))
+        self._manga_ch_idx = idx
+        self._manga_pages = self._manga_chapters[idx][1]
+        self._manga_page_idx = 0
+        self._render_manga_page()
+        self._update()
+
+    def _step_manga_page(self, delta: int):
+        """漫画翻页（支持末页自动进下一话、首页向前切上一话末页）"""
+        if not self._manga_chapters:
+            return
+        新页 = self._manga_page_idx + delta
+        if 0 <= 新页 < len(self._manga_pages):
+            self._manga_page_idx = 新页
+        elif delta > 0 and self._manga_ch_idx + 1 < len(self._manga_chapters):
+            self._manga_ch_idx += 1
+            self._manga_pages = self._manga_chapters[self._manga_ch_idx][1]
+            self._manga_page_idx = 0
+            if self._manga_ch_dd is not None:
+                self._manga_ch_dd.value = str(self._manga_ch_idx)
+        elif delta < 0 and self._manga_ch_idx > 0:
+            self._manga_ch_idx -= 1
+            self._manga_pages = self._manga_chapters[self._manga_ch_idx][1]
+            self._manga_page_idx = max(0, len(self._manga_pages) - 1)
+            if self._manga_ch_dd is not None:
+                self._manga_ch_dd.value = str(self._manga_ch_idx)
+        self._render_manga_page()
+        self._update()
+
+    def _render_manga_page(self):
+        if not self._manga_pages:
+            if self._manga_image is not None:
+                self._manga_image.src = ""
+            if self._manga_page_info is not None:
+                self._manga_page_info.value = "0/0 页"
+            if self._manga_prev_btn is not None:
+                self._manga_prev_btn.disabled = True
+            if self._manga_next_btn is not None:
+                self._manga_next_btn.disabled = True
+            return
+        self._manga_page_idx = max(0, min(len(self._manga_pages) - 1, self._manga_page_idx))
+        页路径 = self._manga_pages[self._manga_page_idx]
+        if self._manga_image is not None:
+            self._manga_image.src = str(页路径)
+        if self._manga_page_info is not None:
+            self._manga_page_info.value = f"第 {self._manga_page_idx + 1}/{len(self._manga_pages)} 页"
+        在第一话首页 = (self._manga_ch_idx == 0 and self._manga_page_idx == 0)
+        在末话末页 = (self._manga_ch_idx >= len(self._manga_chapters) - 1
+                      and self._manga_page_idx >= len(self._manga_pages) - 1)
+        if self._manga_prev_btn is not None:
+            self._manga_prev_btn.disabled = 在第一话首页
+        if self._manga_next_btn is not None:
+            self._manga_next_btn.disabled = 在末话末页
 
     # --------------------------------------------------------- 窄窗口档
     # ------------------------------------------------------ 查重 (去重, 2026-10-07)

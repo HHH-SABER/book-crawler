@@ -385,6 +385,94 @@ def _书架标题映射() -> dict:
     return mapping
 
 
+def _漫画目录表() -> dict:
+    """从 书架(品类='漫画') 构建按绝对路径与书名反查映射"""
+    路径表, 标题表 = {}, {}
+    try:
+        from 书架 import 列出
+        for it in 列出(品类="漫画"):
+            out = (it.get("输出文件") or "").strip()
+            if out:
+                路径表[os.path.normcase(os.path.abspath(out))] = it
+            title = (it.get("标题") or "").strip()
+            if title and title not in 标题表:
+                标题表[title] = it
+    except Exception as _e:
+        _dbg("远控服务", f'漫画书架映射失败: {type(_e).__name__}: {_e}')
+    return {"路径表": 路径表, "标题表": 标题表}
+
+
+def _扫漫画目录() -> list:
+    """扫 抓取结果/漫画/* → [{id, 标题, 品类, 话数, 页数, 大小, 修改时间, 可追更, ...}]"""
+    manga_root = Path(get_default_output_dir()) / "漫画"
+    if not manga_root.is_dir():
+        return []
+    import 漫画导出
+    映射 = _漫画目录表()
+    items = []
+    try:
+        dirs = sorted((d for d in manga_root.iterdir() if d.is_dir()),
+                      key=lambda p: p.name)
+    except OSError:
+        return []
+    for d in dirs:
+        try:
+            话s = 漫画导出.找话目录(d)
+        except OSError:
+            continue
+        if not 话s:
+            continue
+        页数 = 0
+        大小 = 0
+        mtimes = [d.stat().st_mtime]
+        for h in 话s:
+            try:
+                mtimes.append(h.stat().st_mtime)
+                页列表 = 漫画导出.列页(h)
+                页数 += len(页列表)
+                大小 += sum(p.stat().st_size for p in 页列表)
+            except OSError:
+                continue
+        if 页数 <= 0:
+            continue
+        abs_path = os.path.abspath(str(d))
+        entry = (映射["路径表"].get(os.path.normcase(abs_path))
+                 or 映射["标题表"].get(d.name) or {})
+        目录url = (entry.get("目录URL") or "").strip()
+        items.append({
+            "id": "manga_" + hashlib.md5(abs_path.encode("utf-8")).hexdigest()[:12],
+            "标题": (entry.get("标题") or d.name),
+            "品类": "漫画",
+            "话数": len(话s),
+            "页数": 页数,
+            "大小": 大小,
+            "修改时间": int(max(mtimes)),
+            "可追更": bool(目录url),
+            "路径": abs_path,
+            "目录URL": 目录url,
+            "品类参数": entry.get("品类参数"),
+        })
+    return items
+
+
+def _按id查漫画(manga_id: str) -> Optional[dict]:
+    for item in _扫漫画目录():
+        if item["id"] == manga_id:
+            return item
+    return None
+
+
+_漫画图MIME = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".avif": "image/avif",
+}
+
+
 def _按id查书(book_id: str) -> Optional[dict]:
     for item in _扫结果目录():
         if item["id"] == book_id:
@@ -527,7 +615,7 @@ def 创建任务(body: dict, k: Optional[str] = None,
                          else bool((body or {}).get("export_epub", False))),
             # 续传中断任务时必须 False — True 会另存 "书名(1).txt" 而非续写
             unique_title=(True if 品类 == "漫画" else 唯一标题),
-            incremental=(False if 品类 == "漫画" else 增量),
+            incremental=增量,
             品类=品类, 品类参数=品类参数,
         )
     except Exception as e:
@@ -976,9 +1064,10 @@ def 存进度(book_id: str, body: dict, k: Optional[str] = None,
 
 
 @app.get("/reader/{book_id}")
-def 阅读页(book_id: str, k: Optional[str] = None):
+def 阅读页(book_id: str, k: Optional[str] = None,
+         authorization: Optional[str] = Header(default=None)):
     """阅读器页面 (token 经 ?k= 传入, JS 转存 sessionStorage)"""
-    _要求鉴权(k)
+    _要求鉴权(k, authorization)
     页 = Path(__file__).with_name("阅读.html")
     if not 页.is_file():
         raise HTTPException(status_code=500, detail="阅读页文件缺失")
@@ -994,8 +1083,188 @@ def 书架列表(k: Optional[str] = None, authorization: Optional[str] = Header(
         真名 = 标题表.get(it["文件"])
         if 真名:
             it["标题"] = 真名
+        it["品类"] = "小说"
         it.pop("路径", None)   # 不向客户端泄露服务器路径
+    manga_items = _扫漫画目录()
+    for m in manga_items:
+        m.pop("路径", None)
+        m.pop("目录URL", None)
+        m.pop("品类参数", None)
+        items.append(m)
+    if manga_items:
+        items.sort(key=lambda x: x.get("修改时间", 0), reverse=True)
     return {"书籍": items}
+
+
+@app.get("/manga/{manga_id}")
+def 漫画阅读页(manga_id: str, k: Optional[str] = None,
+             authorization: Optional[str] = Header(default=None)):
+    """漫画在线阅读页 (token 经 ?k= 传入, JS 转存 sessionStorage)"""
+    _要求鉴权(k, authorization)
+    页 = Path(__file__).with_name("漫画阅读.html")
+    if not 页.is_file():
+        raise HTTPException(status_code=500, detail="漫画阅读页文件缺失")
+    return FileResponse(页, media_type="text/html")
+
+
+@app.get("/api/v1/manga/{manga_id}/chapters")
+def 漫画章节列表(manga_id: str, k: Optional[str] = None,
+                authorization: Optional[str] = Header(default=None)):
+    _要求鉴权(k, authorization)
+    item = _按id查漫画(manga_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="漫画不存在")
+    import 漫画导出
+    话s = 漫画导出.找话目录(Path(item["路径"]))
+    return {
+        "标题": item["标题"],
+        "总话数": len(话s),
+        "章节": [
+            {"序": i, "标题": 漫画导出.话序(d.name)[1], "页数": len(漫画导出.列页(d))}
+            for i, d in enumerate(话s)
+        ],
+        "进度": _读进度(manga_id),
+    }
+
+
+@app.get("/api/v1/manga/{manga_id}/chapter/{index}")
+def 漫画章节页列表(manga_id: str, index: int, k: Optional[str] = None,
+                 authorization: Optional[str] = Header(default=None)):
+    _要求鉴权(k, authorization)
+    item = _按id查漫画(manga_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="漫画不存在")
+    import 漫画导出
+    话s = 漫画导出.找话目录(Path(item["路径"]))
+    if not 0 <= index < len(话s):
+        raise HTTPException(status_code=404, detail="话序超出范围")
+    话 = 话s[index]
+    页s = 漫画导出.列页(话)
+    return {
+        "序": index,
+        "标题": 漫画导出.话序(话.name)[1],
+        "总话数": len(话s),
+        "总页数": len(页s),
+        "页s": [
+            {
+                "序": j,
+                "文件名": p.name,
+                "url": f"/api/v1/manga/{manga_id}/page/{index}/{j}",
+            }
+            for j, p in enumerate(页s)
+        ],
+    }
+
+
+@app.get("/api/v1/manga/{manga_id}/page/{index}/{page_idx}")
+def 漫画图片(manga_id: str, index: int, page_idx: int,
+             k: Optional[str] = None,
+             authorization: Optional[str] = Header(default=None)):
+    _要求鉴权(k, authorization)
+    item = _按id查漫画(manga_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="漫画不存在")
+    import 漫画导出
+    根路径 = Path(item["路径"]).resolve()
+    话s = 漫画导出.找话目录(根路径)
+    if not 0 <= index < len(话s):
+        raise HTTPException(status_code=404, detail="话序超出范围")
+    页s = 漫画导出.列页(话s[index])
+    if not 0 <= page_idx < len(页s):
+        raise HTTPException(status_code=404, detail="页序超出范围")
+    图路径 = 页s[page_idx].resolve()
+    if not 图路径.is_relative_to(根路径) or not 图路径.is_file():
+        raise HTTPException(status_code=404, detail="图片不存在")
+    mime = _漫画图MIME.get(图路径.suffix.lower(), "application/octet-stream")
+    return FileResponse(
+        str(图路径),
+        media_type=mime,
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
+
+
+@app.get("/api/v1/manga/{manga_id}/progress")
+def 读漫画进度(manga_id: str, k: Optional[str] = None,
+               authorization: Optional[str] = Header(default=None)):
+    _要求鉴权(k, authorization)
+    return {"章节": _读进度(manga_id)}
+
+
+@app.post("/api/v1/manga/{manga_id}/progress")
+def 存漫画进度(manga_id: str, body: dict, k: Optional[str] = None,
+               authorization: Optional[str] = Header(default=None)):
+    _要求鉴权(k, authorization)
+    序 = (body or {}).get("章节")
+    if type(序) is not int or 序 < 0:
+        raise HTTPException(status_code=400, detail="章节序号无效")
+    _写进度(manga_id, 序)
+    return {"ok": True}
+
+
+@app.get("/api/v1/manga/{manga_id}/chapter/{index}/cbz")
+def 下载漫画单话cbz(manga_id: str, index: int, k: Optional[str] = None,
+                    authorization: Optional[str] = Header(default=None)):
+    _要求鉴权(k, authorization)
+    item = _按id查漫画(manga_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="漫画不存在")
+    import 漫画导出
+    话s = 漫画导出.找话目录(Path(item["路径"]))
+    if not 0 <= index < len(话s):
+        raise HTTPException(status_code=404, detail="话序超出范围")
+    话 = 话s[index]
+    页s = 漫画导出.列页(话)
+    if not 页s:
+        raise HTTPException(status_code=404, detail="该话暂无有效图片")
+    缓存目录 = Path(get_state_root()) / "数据" / "远控缓存" / "cbz" / manga_id
+    cbz_path = 缓存目录 / f"{话.name}.cbz"
+    最新源时间 = max([话.stat().st_mtime] + [p.stat().st_mtime for p in 页s])
+    if not cbz_path.is_file() or cbz_path.stat().st_mtime < 最新源时间:
+        生成的 = 漫画导出.导出册(话.name, [话], 缓存目录, "cbz")
+        if not 生成的 or not 生成的.is_file():
+            raise HTTPException(status_code=500, detail="CBZ 打包失败")
+        cbz_path = 生成的
+    return FileResponse(
+        str(cbz_path),
+        filename=f"{item['标题']}_{话.name}.cbz",
+        media_type="application/vnd.comicbook+zip",
+    )
+
+
+@app.post("/api/v1/manga/{manga_id}/update")
+def 追更漫画(manga_id: str, k: Optional[str] = None,
+             authorization: Optional[str] = Header(default=None)):
+    _要求鉴权(k, authorization)
+    item = _按id查漫画(manga_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="漫画不存在")
+    url = (item.get("目录URL") or "").strip()
+    if not url:
+        raise HTTPException(status_code=404, detail="该漫画未登记来源 URL，无法自动追更")
+    try:
+        from 爬虫 import validate_public_url
+        validate_public_url(url)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"URL 校验失败: {e}")
+    cfg = item.get("品类参数")
+    参数 = dict(cfg) if isinstance(cfg, dict) and cfg else {"导出格式": "pages", "卷界": ""}
+    task_id = _任务管理器().create_task(
+        url=url,
+        mode="full",
+        resume=True,
+        export_epub=False,
+        unique_title=True,
+        incremental=True,
+        品类="漫画",
+        品类参数=参数,
+    )
+    try:
+        t = _任务管理器().get_task(task_id)
+        if t is not None:
+            t.来源 = "手机"
+    except Exception as _e:
+        _dbg("远控服务", f'标记来源失败: {type(_e).__name__}: {_e}')
+    return {"task_id": task_id}
 
 
 @app.get("/api/v1/books/{book_id}/epub")

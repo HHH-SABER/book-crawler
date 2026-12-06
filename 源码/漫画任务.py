@@ -45,6 +45,7 @@ def 执行(管理器, task, 参数: dict) -> None:
         def 标题回调(书名):
             task.title = 书名
 
+        增量 = bool(参数.get('incremental', False))
         统计 = 漫画抓取.抓整本(
             url, 输出根,
             章范围=task.chapter_range,
@@ -52,6 +53,7 @@ def 执行(管理器, task, 参数: dict) -> None:
             日志=日志,
             停止事件=task.stop_flag,
             标题回调=标题回调,
+            增量=增量,
         )
         task.output_file = 统计['目录']
         task.progress_total = 统计['章节数']
@@ -62,6 +64,9 @@ def 执行(管理器, task, 参数: dict) -> None:
             return
 
         task.progress_current = 统计['章节数']
+        跳过话 = int(统计.get('跳过话数') or 0)
+        if 跳过话 and getattr(task, 'metrics', None) is not None:
+            task.metrics.incremental_skipped = 跳过话
 
         # 导出：与 CLI 共用同一实现（pages / cbz / pdf × 卷 / 话）
         品类参数 = getattr(task, '品类参数', None) or {}
@@ -79,6 +84,14 @@ def 执行(管理器, task, 参数: dict) -> None:
             日志(f"[导出] {格式.upper()} {len(结果['册s'])} 个 → "
                  f"{结果['输出目录']}")
             task.output_file = 结果['输出目录']
+
+        # 登记到书架（输出文件固定记录逐页源目录，供追更与在线看图反查）
+        try:
+            from 书架 import 记录 as _书架记录
+            _书架记录(统计.get('书名') or task.title or '', url, 统计['目录'],
+                      品类='漫画', 品类参数=dict(品类参数) if 品类参数 else None)
+        except Exception as _e_shelf:
+            日志(f'[书架] 漫画登记失败（不影响已下载内容）: {type(_e_shelf).__name__}: {_e_shelf}')
 
         日志(f"抓取完成，共{统计['章节数']}话 / {统计['总页数']}页 "
              f"(新下 {统计['新下载']}, 跳过 {统计['跳过']})")

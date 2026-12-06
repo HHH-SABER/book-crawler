@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>漫画阅读</title>
+<style>
+  :root { --bg:#f5f5f7; --fg:#1d1d1f; --dim:#6e6e73; --card:#ffffff; }
+  .dark { --bg:#0d1015; --fg:#dde3ec; --dim:#8b94a3; --card:#171c24; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif; }
+  #bar { position:sticky; top:0; z-index:4; display:flex; gap:6px; flex-wrap:wrap;
+         align-items:center; padding:8px 10px; background:var(--card);
+         border-bottom:1px solid color-mix(in srgb, var(--fg) 12%, transparent); }
+  button, a.btn-link { border:0; border-radius:6px; min-height:38px; padding:6px 10px;
+                       cursor:pointer; text-decoration:none; display:inline-flex;
+                       align-items:center; justify-content:center;
+                       background:color-mix(in srgb, var(--fg) 10%, transparent);
+                       color:var(--fg); font-size:13px; }
+  button:disabled { opacity:.4; cursor:default; }
+  #title { flex:1; min-width:120px; text-align:center; font-size:14px; font-weight:600;
+           overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #strip-wrap { max-width:900px; margin:0 auto; padding:8px 0 32px; display:flex;
+                flex-direction:column; align-items:center; }
+  #strip-wrap img { display:block; width:100%; max-width:900px; height:auto;
+                    background:color-mix(in srgb, var(--fg) 6%, transparent); }
+  #single-wrap { max-width:960px; margin:0 auto; padding:8px 8px 28px; display:none;
+                 flex-direction:column; align-items:center; gap:8px; }
+  #single-stage { position:relative; width:100%; display:flex; justify-content:center;
+                  cursor:pointer; user-select:none; }
+  #single-img { max-width:100%; max-height:82vh; object-fit:contain; display:block; }
+  #single-ctrl { display:flex; gap:10px; align-items:center; justify-content:center; width:100%; }
+  #nav { display:flex; justify-content:space-between; max-width:900px;
+         margin:0 auto 36px; padding:0 12px; gap:10px; }
+  #nav button { flex:1; min-height:44px; padding:10px; }
+  #toc { position:fixed; inset:0; background:var(--bg); z-index:6; display:none;
+         overflow-y:auto; padding:0 14px 20px; }
+  .toc-head { position:sticky; top:0; display:flex; align-items:center; justify-content:space-between;
+              padding:10px 0; background:var(--bg);
+              border-bottom:1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
+  #toc button.toc-item { display:block; width:100%; text-align:left; border-radius:0;
+                         min-height:44px; padding:10px 6px; background:transparent;
+                         border-bottom:1px solid color-mix(in srgb, var(--fg) 10%, transparent); }
+  #toc button.toc-item.active { font-weight:700;
+                                background:color-mix(in srgb, var(--fg) 10%, transparent); }
+  .dim { color:var(--dim); font-size:13px; text-align:center; padding:16px; }
+  .page-err { padding:24px 12px; text-align:center; color:var(--dim); }
+</style>
+</head>
+<body class="dark">
+<div id="bar">
+  <button type="button" onclick="toggleToc()" aria-label="打开目录">目录</button>
+  <a class="btn-link" href="/" aria-label="返回面板">面板</a>
+  <div id="title" class="dim">加载中…</div>
+  <button type="button" id="mode-btn" onclick="切换模式()" aria-label="切换阅读模式">条漫</button>
+  <a class="btn-link" id="cbz-dl" href="#" download aria-label="下载单话CBZ">CBZ</a>
+  <button type="button" onclick="toggleDark()" aria-label="切换夜间模式">☾</button>
+</div>
+<div id="status" class="dim" style="display:none"></div>
+<div id="strip-wrap"></div>
+<div id="single-wrap">
+  <div id="single-stage" onclick="单页点击(event)">
+    <img id="single-img" alt="漫画页">
+  </div>
+  <div id="single-ctrl">
+    <button type="button" id="sprev" onclick="单页翻(-1)">上一页</button>
+    <span id="spage-info" class="dim" style="padding:0 8px">0 / 0</span>
+    <button type="button" id="snext" onclick="单页翻(1)">下一页</button>
+  </div>
+</div>
+<div id="nav">
+  <button type="button" id="prev" onclick="跳话(-1)">上一话</button>
+  <button type="button" id="next" onclick="跳话(1)">下一话</button>
+</div>
+<div id="toc"></div>
+
+<script>
+'use strict';
+var qs = new URLSearchParams(location.search);
+var token = qs.get('k') || sessionStorage.getItem('远控token') || '';
+sessionStorage.setItem('远控token', token);
+if (qs.has('k') && window.history && history.replaceState) {
+  qs.delete('k');
+  var cleanUrl = location.pathname + (qs.toString() ? '?' + qs.toString() : '') + location.hash;
+  history.replaceState(null, '', cleanUrl);
+}
+var mangaId = location.pathname.split('/').pop();
+var 章节 = [];
+var 当前话 = parseInt(sessionStorage.getItem('漫画进度_' + mangaId) || '-1', 10);
+var 当前页列表 = [];
+var 当前页 = 0;
+var 渲染序号 = 0;
+var 模式键 = '漫画阅读模式';
+var 夜间键 = '漫画夜间';
+var 阅读模式 = localStorage.getItem(模式键) || 'strip';   // strip | single
+
+function 应用夜间(开) {
+  document.body.classList.toggle('dark', !!开);
+}
+var 存夜间 = localStorage.getItem(夜间键);
+应用夜间(存夜间 === null ? true : 存夜间 === '1');
+
+function toggleDark() {
+  var 开 = !document.body.classList.contains('dark');
+  应用夜间(开);
+  localStorage.setItem(夜间键, 开 ? '1' : '0');
+}
+
+function 同步模式按钮() {
+  var btn = document.getElementById('mode-btn');
+  if (btn) btn.textContent = (阅读模式 === 'single') ? '单页' : '条漫';
+}
+同步模式按钮();
+
+function 切换模式() {
+  阅读模式 = (阅读模式 === 'single') ? 'strip' : 'single';
+  localStorage.setItem(模式键, 阅读模式);
+  同步模式按钮();
+  展示当前话视图();
+}
+
+function api(path, opt) {
+  var sep = path.includes('?') ? '&' : '?';
+  opt = opt || {};
+  var headers = Object.assign({ 'Authorization': 'Bearer ' + token }, opt.headers || {});
+  var fetchOpt = Object.assign({}, opt, { headers: headers });
+  return fetch(path + sep + '_=' + Date.now(), fetchOpt)
+    .then(function (r) {
+      if (r.status === 401) throw new Error('token 无效, 请从面板重新进入');
+      return r;
+    });
+}
+
+function 带鉴权页地址(url) {
+  var sep = url.includes('?') ? '&' : '?';
+  return token ? (url + sep + 'k=' + encodeURIComponent(token)) : url;
+}
+
+function toggleToc() {
+  var t = document.getElementById('toc');
+  var 开 = t.style.display !== 'block';
+  t.style.display = 开 ? 'block' : 'none';
+  if (开) {
+    var items = t.querySelectorAll('button.toc-item');
+    items.forEach(function (btn, idx) {
+      var act = idx === 当前话;
+      btn.classList.toggle('active', act);
+      if (act && btn.scrollIntoView) {
+        try { btn.scrollIntoView({ block: 'center' }); } catch (e) {}
+      }
+    });
+  }
+}
+
+function 展示当前话视图() {
+  var strip = document.getElementById('strip-wrap');
+  var single = document.getElementById('single-wrap');
+  if (阅读模式 === 'single') {
+    strip.style.display = 'none';
+    single.style.display = 'flex';
+    渲染单页();
+  } else {
+    single.style.display = 'none';
+    strip.style.display = 'flex';
+  }
+}
+
+function 渲染条漫() {
+  var strip = document.getElementById('strip-wrap');
+  strip.textContent = '';
+  if (!当前页列表.length) {
+    var empty = document.createElement('div');
+    empty.className = 'dim';
+    empty.textContent = '本话暂无图片';
+    strip.appendChild(empty);
+    return;
+  }
+  当前页列表.forEach(function (p) {
+    var img = document.createElement('img');
+    img.loading = 'lazy';
+    img.alt = p.文件名 || ('第' + (p.序 + 1) + '页');
+    img.src = 带鉴权页地址(p.url);
+    img.onerror = function () {
+      var tip = document.createElement('div');
+      tip.className = 'page-err';
+      tip.textContent = '第 ' + (p.序 + 1) + ' 页加载失败';
+      if (img.parentNode) img.parentNode.replaceChild(tip, img);
+    };
+    strip.appendChild(img);
+  });
+}
+
+function 渲染单页() {
+  var info = document.getElementById('spage-info');
+  var img = document.getElementById('single-img');
+  if (!当前页列表.length) {
+    info.textContent = '0 / 0';
+    img.removeAttribute('src');
+    document.getElementById('sprev').disabled = true;
+    document.getElementById('snext').disabled = true;
+    return;
+  }
+  当前页 = Math.max(0, Math.min(当前页列表.length - 1, 当前页));
+  var p = 当前页列表[当前页];
+  img.src = 带鉴权页地址(p.url);
+  info.textContent = (当前页 + 1) + ' / ' + 当前页列表.length + ' 页';
+  document.getElementById('sprev').disabled = (当前话 <= 0 && 当前页 <= 0);
+  document.getElementById('snext').disabled = (当前话 >= 章节.length - 1 && 当前页 >= 当前页列表.length - 1);
+}
+
+function 单页翻(d) {
+  if (!章节.length) return;
+  var nextPage = 当前页 + d;
+  if (nextPage >= 0 && nextPage < 当前页列表.length) {
+    当前页 = nextPage;
+    渲染单页();
+    window.scrollTo(0, 0);
+  } else if (d > 0 && 当前话 + 1 < 章节.length) {
+    加载话(当前话 + 1, 0);
+  } else if (d < 0 && 当前话 > 0) {
+    加载话(当前话 - 1, -1);
+  }
+}
+
+function 单页点击(ev) {
+  var box = ev.currentTarget.getBoundingClientRect();
+  var x = ev.clientX - box.left;
+  单页翻(x < box.width / 2 ? -1 : 1);
+}
+
+function 加载话(i, 初始页) {
+  if (!章节.length) return;
+  当前话 = Math.min(章节.length - 1, Math.max(0, i));
+  var 本次 = ++渲染序号;
+  document.getElementById('title').textContent = '加载中…';
+  var cbz = document.getElementById('cbz-dl');
+  if (cbz) {
+    cbz.href = 带鉴权页地址('/api/v1/manga/' + mangaId + '/chapter/' + 当前话 + '/cbz');
+  }
+  api('/api/v1/manga/' + mangaId + '/chapter/' + 当前话)
+    .then(function (r) { if (!r.ok) throw new Error('请求失败: ' + r.status); return r.json(); })
+    .then(function (j) {
+      if (本次 !== 渲染序号) return;
+      document.getElementById('status').style.display = 'none';
+      当前页列表 = j.页s || [];
+      当前页 = (初始页 === -1) ? Math.max(0, 当前页列表.length - 1) : (初始页 || 0);
+      document.getElementById('title').textContent =
+        j.标题 + '  (' + (j.序 + 1) + '/' + j.总话数 + '话)';
+      document.getElementById('prev').disabled = j.序 <= 0;
+      document.getElementById('next').disabled = j.序 >= j.总话数 - 1;
+      渲染条漫();
+      展示当前话视图();
+      window.scrollTo(0, 0);
+      sessionStorage.setItem('漫画进度_' + mangaId, j.序);
+      api('/api/v1/manga/' + mangaId + '/progress',
+          { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ 章节: j.序 }) }).catch(function () {});
+    }).catch(function (e) {
+      if (本次 !== 渲染序号) return;
+      var st = document.getElementById('status');
+      st.style.display = 'block';
+      st.textContent = e.message;
+    });
+}
+
+function 跳话(d) { 加载话(当前话 + d, 0); }
+
+document.addEventListener('keydown', function (e) {
+  var toc = document.getElementById('toc');
+  var tocOpen = toc && toc.style.display === 'block';
+  if (e.key === 'Escape' && tocOpen) { toggleToc(); return; }
+  if (tocOpen) return;
+  if (阅读模式 === 'single') {
+    if (e.key === 'ArrowLeft') 单页翻(-1);
+    else if (e.key === 'ArrowRight') 单页翻(1);
+  } else {
+    if (e.key === 'ArrowLeft') 跳话(-1);
+    else if (e.key === 'ArrowRight') 跳话(1);
+  }
+});
+
+api('/api/v1/manga/' + mangaId + '/chapters')
+  .then(function (r) { if (!r.ok) throw new Error('请求失败: ' + r.status); return r.json(); })
+  .then(function (j) {
+    章节 = j.章节 || [];
+    var toc = document.getElementById('toc');
+    var head = document.createElement('div');
+    head.className = 'toc-head';
+    var hTitle = document.createElement('strong');
+    hTitle.textContent = (j.标题 || '漫画') + ' · 目录';
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '关闭';
+    closeBtn.setAttribute('aria-label', '关闭目录');
+    closeBtn.onclick = toggleToc;
+    head.append(hTitle, closeBtn);
+    toc.appendChild(head);
+    章节.forEach(function (c) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'toc-item';
+      b.textContent = (c.序 + 1) + '. ' + c.标题 + ' (' + c.页数 + '页)';
+      b.onclick = function () { toggleToc(); 加载话(c.序, 0); };
+      toc.appendChild(b);
+    });
+    if (!章节.length) {
+      var st = document.getElementById('status');
+      st.style.display = 'block';
+      st.textContent = '未找到可阅读的漫画章节';
+      return;
+    }
+    加载话(当前话 >= 0 ? 当前话 : Math.min(j.进度 || 0, 章节.length - 1), 0);
+  }).catch(function (e) {
+    var st = document.getElementById('status');
+    st.style.display = 'block';
+    st.textContent = e.message;
+  });
+</script>
+</body>
+</html>

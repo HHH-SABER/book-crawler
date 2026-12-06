@@ -549,6 +549,19 @@ class TaskTable:
                     bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
                 ),
             )
+        elif getattr(task, '品类', '小说') == '漫画':
+            _可追更 = task.status != "running"
+            epub_btn = ft.IconButton(
+                icon=ft.Icons.SYNC, icon_size=16,
+                tooltip=("增量追更 (仅抓新话)" if _可追更 else "任务运行中"),
+                disabled=not _可追更,
+                on_click=lambda e, tid=task.task_id: self._on_update_manga(tid),
+                width=36, height=32,
+                style=ft.ButtonStyle(
+                    padding=4, shape=ft.RoundedRectangleBorder(radius=6),
+                    bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
+                ),
+            )
         else:
             _可导 = bool(task.output_file) and task.status != "running"
             epub_btn = ft.IconButton(
@@ -694,6 +707,26 @@ class TaskTable:
             self.refresh()
         else:
             self._notify("任务正在收尾，请稍后重新下载")
+
+    def _on_update_manga(self, task_id: str):
+        """漫画行内增量追更：保留原导出参数，仅跳过已完整话抓取新话。"""
+        task = self.task_manager.get_task(task_id)
+        if not task:
+            return
+        if task.status == "running":
+            self._notify("任务运行中，请等待完成再追更")
+            return
+        参数 = dict(task.品类参数) if isinstance(task.品类参数, dict) else None
+        new_id = self.task_manager.create_task(
+            url=task.url, mode="full", chapter_range=None,
+            resume=True, output_dir=task.output_dir,
+            export_epub=False, incremental=True, unique_title=True,
+            品类="漫画", 品类参数=参数,
+        )
+        self.task_manager.select_task(new_id)
+        _log("GUI", f"漫画增量追更: {new_id} ({task.url})")
+        self._notify(f"已创建漫画追更任务: {new_id}")
+        self.refresh()
 
     # ---------------------------------------------------- 死书动作 (阶段3)
     @staticmethod

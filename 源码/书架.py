@@ -60,44 +60,63 @@ def 保存(items) -> bool:
         return False
 
 
-def 记录(标题: str, 目录URL: str, 输出文件: str = '') -> None:
-    """按目录URL upsert 一条书架记录 (同一本书不重复)"""
+def 记录(标题: str, 目录URL: str, 输出文件: str = '', 品类: str = '小说',
+         品类参数: dict = None) -> None:
+    """按 (目录URL, 品类) upsert 一条书架记录 (同一作品不重复, 同 URL 跨品类共存)"""
     if not 目录URL:
         return
+    目标品类 = 品类 or '小说'
     with _io_lock:
         items = 加载()
         now = time.strftime('%Y-%m-%d %H:%M:%S')
         for it in items:
-            if it.get('目录URL') == 目录URL:
+            if (it.get('目录URL') == 目录URL
+                    and (it.get('品类') or '小说') == 目标品类):
                 if 标题:
                     it['标题'] = 标题
                 if 输出文件:
                     it['输出文件'] = 输出文件
+                it['品类'] = 目标品类
+                if isinstance(品类参数, dict) and 品类参数:
+                    it['品类参数'] = dict(品类参数)
                 it['最后更新'] = now
                 break
         else:
-            items.append({'标题': 标题, '目录URL': 目录URL,
-                          '输出文件': 输出文件 or '',
-                          '最后更新': now})
+            新项 = {'标题': 标题, '目录URL': 目录URL,
+                    '输出文件': 输出文件 or '',
+                    '品类': 目标品类,
+                    '最后更新': now}
+            if isinstance(品类参数, dict) and 品类参数:
+                新项['品类参数'] = dict(品类参数)
+            items.append(新项)
         保存(items)
 
 
-def 移除(目录URL: str) -> bool:
-    """从书架移除一条记录 (按目录URL)。命中并落盘返回 True。
+def 移除(目录URL: str, 品类: str = None) -> bool:
+    """从书架移除一条记录 (按目录URL, 可选按品类过滤)。命中并落盘返回 True。
 
     2026-10-02: 返回值由 None 改为 bool (死书处理需要区分"删掉了"与
     "本来就没有"); 全工程此前无任何调用方, 改返回类型零破坏。
     """
     with _io_lock:
         items = 加载()
-        留 = [it for it in items if it.get('目录URL') != 目录URL]
+        if 品类 is None:
+            留 = [it for it in items if it.get('目录URL') != 目录URL]
+        else:
+            目标品类 = 品类 or '小说'
+            留 = [it for it in items
+                 if not (it.get('目录URL') == 目录URL
+                         and (it.get('品类') or '小说') == 目标品类)]
         if len(留) == len(items):
             return False
         return 保存(留)
 
 
-def 列出() -> list:
-    """返回书架清单副本 (按最后更新倒序)"""
+def 列出(品类: str = None) -> list:
+    """返回书架清单副本 (按最后更新倒序, 可选按品类过滤)"""
     items = 加载()
+    if 品类 is not None:
+        目标品类 = 品类 or '小说'
+        items = [it for it in items if (it.get('品类') or '小说') == 目标品类]
     items.sort(key=lambda it: it.get('最后更新', ''), reverse=True)
     return items

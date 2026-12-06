@@ -157,6 +157,7 @@
     <input type="text" id="卷界" placeholder="卷界 如 8,16,24" aria-label="漫画分卷章节界限">
     <input type="number" id="起话" placeholder="起始话" min="1" aria-label="起始话">
     <input type="number" id="止话" placeholder="结束话" min="1" aria-label="结束话">
+    <label><input type="checkbox" id="漫画增量"> 增量追更</label>
   </div>
   <div class="row" style="margin-top:8px">
     <button id="提交按钮" onclick="发任务()">开始抓取</button>
@@ -280,7 +281,8 @@ function 发任务() {
   if (品类 === '漫画') {
     body = { url: url, kind: 品类, mode: 'full',
              format: document.getElementById('导出格式').value,
-             volume_bounds: document.getElementById('卷界').value.trim() };
+             volume_bounds: document.getElementById('卷界').value.trim(),
+             incremental: document.getElementById('漫画增量').checked };
     var 起 = parseInt(document.getElementById('起话').value, 10);
     var 止 = parseInt(document.getElementById('止话').value, 10);
     if (!isNaN(起) || !isNaN(止)) {
@@ -449,20 +451,46 @@ function 刷新书架() {
       j.书籍.forEach(function (b) {
         var row = document.createElement('div'); row.className = 'book';
         var name = document.createElement('span');
-        name.textContent = b.标题 + '  (' + Math.round(b.大小 / 1024) + ' KB)';
         var ops = document.createElement('div'); ops.style.display = 'flex';
         ops.style.gap = '6px';
-        var rd = document.createElement('a');
-        rd.href = '/reader/' + b.id + '?k=' + encodeURIComponent(token);
-        var rb = document.createElement('button'); rb.textContent = '阅读';
-        rd.appendChild(rb);
-        var dl = document.createElement('a');
-        dl.href = '/api/v1/books/' + b.id + '/epub?k=' + encodeURIComponent(token);
-        dl.setAttribute('download', '');
-        var btn = document.createElement('button');
-        btn.textContent = 'EPUB';
-        dl.appendChild(btn);
-        ops.append(rd, dl);
+        if (b.品类 === '漫画') {
+          name.textContent = '[漫画] ' + b.标题 + '  (' + (b.话数 || 0) + '话 · ' + (b.页数 || 0) + '页)';
+          var mr = document.createElement('a');
+          mr.href = '/manga/' + b.id + '?k=' + encodeURIComponent(token);
+          var mrb = document.createElement('button'); mrb.textContent = '看图';
+          mr.appendChild(mrb);
+          ops.append(mr);
+          if (b.可追更) {
+            var mub = document.createElement('button');
+            mub.className = 'sec';
+            mub.textContent = '追更';
+            mub.onclick = function () {
+              api('/api/v1/manga/' + b.id + '/update', { method: 'POST' })
+                .then(function (r) {
+                  return r.json().then(function (res) {
+                    if (!r.ok) throw new Error(res.detail || r.status);
+                    提示('已创建追更任务 ' + res.task_id);
+                    刷新任务();
+                  });
+                })
+                .catch(function (e) { 提示('追更失败: ' + e.message); });
+            };
+            ops.append(mub);
+          }
+        } else {
+          name.textContent = b.标题 + '  (' + Math.round(b.大小 / 1024) + ' KB)';
+          var rd = document.createElement('a');
+          rd.href = '/reader/' + b.id + '?k=' + encodeURIComponent(token);
+          var rb = document.createElement('button'); rb.textContent = '阅读';
+          rd.appendChild(rb);
+          var dl = document.createElement('a');
+          dl.href = '/api/v1/books/' + b.id + '/epub?k=' + encodeURIComponent(token);
+          dl.setAttribute('download', '');
+          var btn = document.createElement('button');
+          btn.textContent = 'EPUB';
+          dl.appendChild(btn);
+          ops.append(rd, dl);
+        }
         row.append(name, ops);
         box.appendChild(row);
       });

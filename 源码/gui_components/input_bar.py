@@ -67,6 +67,7 @@ class InputBar:
         self.品类条 = None
         self.导出格式_dd = None
         self.卷界_input = None
+        self.漫画增量_switch = None
         self._导入_btn = None
         self._粘贴_btn = None
         self._pending_urls = []
@@ -239,6 +240,14 @@ class InputBar:
             hint_text="如 8,16,24；留空=按话",
             text_style=ft.TextStyle(size=SIZE_LABEL, font_family=FONT_STACK),
         )
+        self.漫画增量_switch = ft.Switch(
+            label="增量追更", value=False,
+            label_position=ft.LabelPosition.LEFT,
+            tooltip="跳过本地已完整话，仅补抓新话或残话",
+            visible=False,
+            label_text_style=ft.TextStyle(size=SIZE_TINY, font_family=FONT_STACK),
+            scale=0.9,
+        )
         self._导入_btn = import_btn
         self._粘贴_btn = paste_btn
 
@@ -254,8 +263,8 @@ class InputBar:
         return ft.Row([import_btn, paste_btn, self.start_chapter,
                        self.end_chapter, self.segment_size_input,
                        self.resume_switch, self.epub_switch,
-                       self.导出格式_dd, self.卷界_input, self.提示音_switch,
-                       self.output_dir_input, open_folder_btn],
+                       self.导出格式_dd, self.卷界_input, self.漫画增量_switch,
+                       self.提示音_switch, self.output_dir_input, open_folder_btn],
                       # 批 2 密度对齐: spacing 6→4, 使该行在 1265 逻辑宽下一行排完
                       # (设计稿这行 CSS 允许 wrap, 但画布宽度下是一行)
                       wrap=True, spacing=4)
@@ -324,6 +333,8 @@ class InputBar:
             self._粘贴_btn.visible = not 漫画
         self.导出格式_dd.visible = 漫画
         self.卷界_input.visible = 漫画 and self.导出格式_dd.value in ("CBZ", "PDF")
+        if self.漫画增量_switch is not None:
+            self.漫画增量_switch.visible = 漫画
 
         if 漫画:
             # 漫画的"区间"就是话范围: 复用同一对输入框, 只换文案
@@ -492,6 +503,7 @@ class InputBar:
                 if 品类 == "漫画":
                     existing.chapter_range = chapter_range
                     existing.品类参数 = 品类参数
+                    existing.incremental = bool(getattr(self.漫画增量_switch, 'value', False))
                 else:
                     existing.resume = self.resume_switch.value
                     existing.export_epub = self.epub_switch.value
@@ -510,12 +522,15 @@ class InputBar:
                 self._notify("原任务正在收尾，请稍后重试")
                 return
 
+        漫画增量 = (bool(getattr(self.漫画增量_switch, 'value', False))
+                  if 品类 == "漫画" else False)
         task_id = self.task_manager.create_task(
             url=url, mode=mode, chapter_range=chapter_range,
             threads=threads, delay=delay,
             resume=(True if 品类 == "漫画" else self.resume_switch.value),
             output_dir=output_dir,
             export_epub=(False if 品类 == "漫画" else self.epub_switch.value),
+            incremental=漫画增量,
             品类=品类, 品类参数=品类参数,
         )
         self.task_manager.select_task(task_id)

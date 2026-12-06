@@ -513,7 +513,7 @@ def main():
     # 内嵌远控页面 (v2.4.20: onefile 不自动收集数据文件, 缺失时手机访问面板
     # 返回 {"detail":"面板文件缺失"}) — 远控.服务 以 __file__ 同目录定位,
     # 故 dest 必须是 远控/ 目录
-    for _rc_html in ("面板.html", "阅读.html"):
+    for _rc_html in ("面板.html", "阅读.html", "漫画阅读.html"):
         _rc_path = os.path.join(ROOT, "源码", "远控", _rc_html)
         if os.path.isfile(_rc_path):
             add_data_list.append(f"{_rc_path}:远控")

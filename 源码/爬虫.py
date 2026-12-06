@@ -6663,20 +6663,51 @@ if __name__ == "__main__":
             if not books:
                 _log.info("[书架] 书架为空 (尚无已抓取小说); 抓取成功后自动登记")
                 exit(0)
-            _log.info(f"[书架] 一键更新 {len(books)} 本书 (增量+断点续传)")
+            _log.info(f"[书架] 一键更新 {len(books)} 个作品 (增量+断点续传)")
             for _it in books:
                 _url = _it.get('目录URL', '')
                 _title = _it.get('标题', '')
                 if not _url:
                     continue
-                _log.info(f"\n===== 更新: {_title or _url} =====")
-                run_crawl(_url, opt=CrawlOptions(
-                    mode="full", sort_chapters=True,
-                    output_dir=opts['output_dir'], resume=True,
-                    show_progress=opts['show_progress'],
-                    threads=opts['threads'], delay=opts['delay'],
-                    unique_title=False, export_epub=opts['export_epub'],
-                    incremental=True, txt_indent=opts['txt_indent']))
+                _kind = (_it.get('品类') or '小说').strip() or '小说'
+                _log.info(f"\n===== 更新[{_kind}]: {_title or _url} =====")
+                if _kind == '漫画':
+                    import 漫画抓取
+                    import 漫画导出
+                    from _path_utils import get_default_output_dir as _get_def_out
+                    _m_root = (Path(opts['output_dir']) / '漫画' if opts['output_dir']
+                               else (Path(_get_def_out()) / '漫画'))
+                    _m_stat = 漫画抓取.抓整本(
+                        _url, _m_root,
+                        间隔=(opts['delay'] if opts['delay'] is not None else 0.35),
+                        增量=True,
+                        日志=lambda msg: _log.info(msg),
+                    )
+                    if not _m_stat.get('已停止'):
+                        _cfg = _it.get('品类参数') or {}
+                        _fmt = str(_cfg.get('导出格式') or 'pages')
+                        _vj = str(_cfg.get('卷界') or '').strip()
+                        if _fmt in ('cbz', 'pdf'):
+                            _src = Path(_m_stat['目录'])
+                            if _vj:
+                                _cnt = len(漫画导出.找话目录(_src))
+                                漫画导出.导出(_src, 格式=_fmt, 单位='卷',
+                                            卷界=漫画导出.解析卷界(_vj, _cnt))
+                            else:
+                                漫画导出.导出(_src, _src, 格式=_fmt, 单位='话',
+                                            写索引=False)
+                        from 书架 import 记录 as _书架记录
+                        _书架记录(_m_stat.get('书名') or _title, _url,
+                                  _m_stat['目录'], 品类='漫画',
+                                  品类参数=_cfg if isinstance(_cfg, dict) and _cfg else None)
+                else:
+                    run_crawl(_url, opt=CrawlOptions(
+                        mode="full", sort_chapters=True,
+                        output_dir=opts['output_dir'], resume=True,
+                        show_progress=opts['show_progress'],
+                        threads=opts['threads'], delay=opts['delay'],
+                        unique_title=False, export_epub=opts['export_epub'],
+                        incremental=True, txt_indent=opts['txt_indent']))
             exit(0)
 
         # ===== 分段合并 / 缺口补抓独立入口 =====

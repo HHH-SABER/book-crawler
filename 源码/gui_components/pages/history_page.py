@@ -158,7 +158,7 @@ class HistoryPage:
         # P2: 一键更新书架 (对已抓取小说增量抓取)
         self._更新书架按钮 = tonal_btn("一键更新书架", icon=ft.Icons.SYNC,
                                on_click=self._on_update_shelf,
-                               tooltip="对书架中已抓取小说做增量抓取 (跳过未变化章节)")
+                               tooltip="对书架中已抓取的小说与漫画做增量更新 (跳过未变化章节/已下载话)")
         self._shelf_info = ft.Text("", size=SIZE_TINY,
                                    color=ft.Colors.ON_SURFACE_VARIANT,
                                    font_family=FONT_STACK)
@@ -185,7 +185,7 @@ class HistoryPage:
 
     # ------------------------------------------------------------- 过滤交互
     def _on_update_shelf(self, e):
-        """一键更新书架: 遍历书架清单, 每本以 增量+续写原文件 方式创建更新任务"""
+        """一键更新书架: 遍历书架清单, 按品类以增量方式创建更新任务"""
         if self.task_manager is None:
             if self._shelf_info:
                 self._shelf_info.value = "任务管理器未就绪"
@@ -203,23 +203,40 @@ class HistoryPage:
             return
         if not books:
             if self._shelf_info:
-                self._shelf_info.value = "书架为空 (尚无已抓取小说); 抓取成功后自动登记"
+                self._shelf_info.value = "书架为空 (尚无已抓取作品); 抓取成功后自动登记"
             try:
                 self.page.update()
             except Exception as _e:
                 _dbg("历史页", f'裸 except 吞异常: {type(_e).__name__}: {_e}')
             return
-        created = 0
+        novel_count = manga_count = 0
         for it in books:
             url = it.get('目录URL', '')
             if not url:
                 continue
-            self.task_manager.create_task(url, mode="full", resume=True,
-                                          output_dir=None, unique_title=False,
-                                          incremental=True)
-            created += 1
+            品类 = (it.get('品类') or '小说').strip() or '小说'
+            if 品类 == '漫画':
+                参数 = dict(it.get('品类参数')) if isinstance(it.get('品类参数'), dict) else None
+                self.task_manager.create_task(
+                    url, mode="full", resume=True, output_dir=None,
+                    unique_title=True, incremental=True,
+                    品类="漫画", 品类参数=参数)
+                manga_count += 1
+            else:
+                self.task_manager.create_task(
+                    url, mode="full", resume=True, output_dir=None,
+                    unique_title=False, incremental=True)
+                novel_count += 1
+        created = novel_count + manga_count
         if self._shelf_info:
-            self._shelf_info.value = f"已为 {created} 本书创建更新任务 (增量抓取, 见任务列表)"
+            if manga_count and novel_count:
+                self._shelf_info.value = (
+                    f"已创建 {created} 个增量更新任务 (小说 {novel_count} 本 / 漫画 {manga_count} 部, 见任务列表)"
+                )
+            elif manga_count:
+                self._shelf_info.value = f"已为 {manga_count} 部漫画创建追更任务 (增量抓取, 见任务列表)"
+            else:
+                self._shelf_info.value = f"已为 {novel_count} 本书创建更新任务 (增量抓取, 见任务列表)"
         try:
             self.page.update()
         except Exception as _e:
