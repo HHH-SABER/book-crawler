@@ -5,9 +5,9 @@
 > 更名不改变数据格式与使用方式：首次启动会把 `%LOCALAPPDATA%\小说爬虫`
 > 的配置/书库/历史一次性复制到 `%LOCALAPPDATA%\拾卷`（旧目录保留不删）。
 
-[![CI](https://github.com/HHH-SABER/book-crawler/actions/workflows/test.yml/badge.svg)](https://github.com/HHH-SABER/book-crawler/actions/workflows/test.yml)
-[![Release](https://img.shields.io/github/v/release/HHH-SABER/book-crawler?label=Release)](https://github.com/HHH-SABER/book-crawler/releases/latest)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/HHH-SABER/shijuan/actions/workflows/test.yml/badge.svg)](https://github.com/HHH-SABER/shijuan/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/HHH-SABER/shijuan?label=Release)](https://github.com/HHH-SABER/shijuan/releases/latest)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.14-blue.svg)](https://www.python.org/)
 
 多站点拾卷，支持 Flet 桌面 GUI 和 Windows EXE 打包。
@@ -15,7 +15,7 @@
 多引擎自动降级（requests → cloudscraper → curl_cffi），
 内容语义质检过滤无意义数据，按 URL 维度记录爬取历史并支持增量爬取。
 
-> **快速上手**：直接下载 [Releases](https://github.com/HHH-SABER/book-crawler/releases/latest)
+> **快速上手**：直接下载 [Releases](https://github.com/HHH-SABER/shijuan/releases/latest)
 > 里的 `novel-crawler-*.exe`（免安装，含运行时）；源码运行见下方
 > [快速开始](#快速开始)。手机远控见 [手机远控](#手机远控)。
 > chromedriver **无需手动下载** —— 程序自动检测 Chrome 版本并匹配（见 `源码/驱动管理.py`）。
